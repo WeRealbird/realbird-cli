@@ -85,6 +85,14 @@ class FakeServer {
       });
     }
     if (path == '$release/patches/1/activate') {
+      if (missing.isNotEmpty) {
+        return _json(409, {
+          'code': 'patch_incomplete',
+          'message':
+              'The patch is missing artifacts for: ${missing.join(', ')}.',
+          'missing_targets': missing,
+        });
+      }
       patchState = 'active';
       return _json(200, {'number': 1, 'state': 'active'});
     }
@@ -350,6 +358,32 @@ void main() {
         ),
       );
       expect(fake.patchArtifacts, isEmpty);
+    },
+  );
+
+  test(
+    'patch activate puts a complete patch live, and only a complete one',
+    () async {
+      await loginAndInit();
+      await runner.run(['patch', 'activate', '1']);
+      expect(fake.patchState, 'active');
+
+      fake.patchState = 'draft';
+      fake.releaseArtifacts['ios/arm64'] = Uint8List(1);
+      await expectLater(
+        runner.run(['patch', 'activate', '1']),
+        throwsA(
+          isA<ApiError>()
+              .having((e) => e.code, 'code', 'patch_incomplete')
+              .having((e) => e.message, 'message', contains('ios/arm64')),
+        ),
+      );
+      expect(fake.patchState, 'draft');
+
+      await expectLater(
+        runner.run(['patch', 'activate']),
+        throwsA(isA<UsageException>()),
+      );
     },
   );
 

@@ -28,6 +28,7 @@ realbird release android --artifact libapp.so
 realbird release ios --artifact App
 realbird patch android --artifact libapp.so   # signed; needs `bsdiff` on PATH, or --diff <file>
 realbird patch ios --artifact App             # the patch goes live once every platform has it
+realbird patch activate 1                     # only after --no-activate
 realbird patch rollback 1
 ```
 
@@ -40,6 +41,7 @@ by the `version` of its `pubspec.yaml`.
 | `init` | `--name <name>` (defaults to the project folder name) |
 | `release <android\|ios>` | `--artifact <file>` (required), `--arch <arm64\|arm\|x64>`, `--flutter-version <v>` |
 | `patch <android\|ios>` | `--artifact <file>` (required), `--arch`, `--diff <file>`, `--[no-]activate`, `--flutter-version <v>` |
+| `patch activate <number>` | |
 | `patch rollback <number>` | |
 
 - **Platform parity.** A patch is never live on Android without iOS: the server activates it

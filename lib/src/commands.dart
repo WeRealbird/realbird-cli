@@ -366,6 +366,7 @@ class PatchCommand extends _RealbirdCommand {
   String get description =>
       'Send a Dart fix for the current release.\n'
       'The patch goes live only when every platform of the release has it.\n\n'
+      'realbird patch activate <number> puts live a patch sent with --no-activate.\n'
       'realbird patch rollback <number> withdraws a patch.';
 
   @override
@@ -376,6 +377,8 @@ class PatchCommand extends _RealbirdCommand {
     final rest = argResults!.rest;
     if (rest.isNotEmpty && rest.first == 'rollback')
       return _rollback(rest.skip(1).toList());
+    if (rest.isNotEmpty && rest.first == 'activate')
+      return _activate(rest.skip(1).toList());
 
     final t = target();
     final artifact = existingFile('artifact');
@@ -459,6 +462,26 @@ class PatchCommand extends _RealbirdCommand {
     } finally {
       api.close();
       await tmp.delete(recursive: true);
+    }
+  }
+
+  /// Puts live a patch sent earlier with --no-activate. The server refuses while a
+  /// platform of the release is missing, so parity holds here too.
+  Future<void> _activate(List<String> args) async {
+    final number = args.length == 1 ? int.tryParse(args.first) : null;
+    if (number == null || number < 1)
+      usageException('Usage: realbird patch activate <number>');
+
+    final config = ProjectConfig.load(env.project);
+    final version = readPubspecVersion(env.project);
+    final api = env.api();
+    try {
+      await api.activatePatch(config.appId, version, number);
+      env.out(
+        'Patch $number of $version is live on every platform of this release.',
+      );
+    } finally {
+      api.close();
     }
   }
 
