@@ -1,0 +1,6 @@
+include: package:lints/recommended.yaml
+
+linter:
+  rules:
+    # One-line guard clauses read better without braces.
+    curly_braces_in_flow_control_structures: false

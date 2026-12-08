@@ -1,0 +1,381 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:args/command_runner.dart';
+import 'package:crypto/crypto.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:path/path.dart' as p;
+import 'package:realbird_cli/src/commands.dart';
+import 'package:realbird_cli/src/config.dart';
+import 'package:realbird_cli/src/errors.dart';
+import 'package:realbird_cli/src/signing.dart';
+import 'package:test/test.dart';
+
+const appId = '6f1c2e0a-8f1b-4c9e-9a53-2d7d1f0c4b11';
+const server = 'https://realbird.test';
+
+/// A tiny in-memory stand-in for realbird-server: enough of SPEC § 7 to drive the CLI.
+class FakeServer {
+  final requests = <http.Request>[];
+  final releaseArtifacts = <String, Uint8List>{};
+  final patchArtifacts = <String, http.Request>{};
+  String? releaseFlutter;
+  String patchState = 'draft';
+
+  List<String> get missing => releaseArtifacts.keys
+      .where((t) => !patchArtifacts.containsKey(t))
+      .toList();
+
+  Future<http.Response> handle(http.Request request) async {
+    requests.add(request);
+    if (request.headers['Authorization'] != 'Bearer good-token') {
+      return _json(401, {
+        'code': 'unauthenticated',
+        'message': 'A valid API token is required.',
+      });
+    }
+    final path = Uri.decodeFull(request.url.path).replaceFirst('/api/v1', '');
+    final release = '/apps/$appId/releases/1.4.0+12';
+
+    if (path == '/apps' && request.method == 'GET')
+      return _json(200, {'apps': []});
+    if (path == '/apps' && request.method == 'POST') {
+      return _json(201, {
+        'app_id': appId,
+        'name': jsonDecode(request.body)['name'],
+      });
+    }
+    if (path == '/apps/$appId/releases') {
+      if (releaseFlutter != null)
+        return _json(409, {'code': 'release_exists', 'message': 'exists'});
+      releaseFlutter = jsonDecode(request.body)['flutter_version'] as String;
+      return _json(201, {'version': '1.4.0+12'});
+    }
+    if (path == release)
+      return _json(200, {
+        'version': '1.4.0+12',
+        'flutter_version': releaseFlutter,
+      });
+    if (path.startsWith('$release/artifacts/')) {
+      final target = path.substring('$release/artifacts/'.length);
+      if (request.method == 'PUT') {
+        releaseArtifacts[target] = request.bodyBytes;
+        return _json(201, {
+          'size': request.bodyBytes.length,
+          'sha256': '${sha256.convert(request.bodyBytes)}',
+        });
+      }
+      final bytes = releaseArtifacts[target]!;
+      return http.Response.bytes(
+        bytes,
+        200,
+        headers: {'x-realbird-sha256': '${sha256.convert(bytes)}'},
+      );
+    }
+    if (path == '$release/patches')
+      return _json(201, {'number': 1, 'state': patchState});
+    if (path.startsWith('$release/patches/1/artifacts/')) {
+      patchArtifacts[path.substring('$release/patches/1/artifacts/'.length)] =
+          request;
+      return _json(201, {
+        'download_size': request.bodyBytes.length,
+        'missing_targets': missing,
+      });
+    }
+    if (path == '$release/patches/1/activate') {
+      patchState = 'active';
+      return _json(200, {'number': 1, 'state': 'active'});
+    }
+    if (path == '$release/patches/1/rollback') {
+      patchState = 'rolled_back';
+      return _json(200, {'number': 1, 'state': 'rolled_back'});
+    }
+    return _json(404, {'code': 'not_found', 'message': 'Not found.'});
+  }
+
+  http.Response _json(int status, Object body) => http.Response(
+    jsonEncode(body),
+    status,
+    headers: {'content-type': 'application/json'},
+  );
+}
+
+void main() {
+  late Directory tmp;
+  late Directory project;
+  late UserStore users;
+  late FakeServer fake;
+  late List<String> output;
+  late CommandRunner<void> runner;
+
+  File file(String name, String content) =>
+      File(p.join(tmp.path, name))..writeAsStringSync(content);
+
+  setUp(() {
+    tmp = Directory.systemTemp.createTempSync('realbird-cli-test');
+    project = Directory(p.join(tmp.path, 'my_app'))..createSync();
+    File(p.join(project.path, 'pubspec.yaml'))
+        .writeAsStringSync('name: my_app\nversion: 1.4.0+12\n');
+    users = UserStore(
+      Directory(p.join(tmp.path, 'config')),
+      environment: const {},
+    );
+    fake = FakeServer();
+    output = [];
+    runner = buildRunner(
+      Environment(
+        project: project,
+        users: users,
+        out: output.add,
+        httpClient: () => MockClient(fake.handle),
+        flutterVersion: () async => '3.50.2',
+        diff: (oldFile, newFile) async => utf8.encode(
+          'diff(${oldFile.readAsStringSync()}->${newFile.readAsStringSync()})',
+        ),
+      ),
+    );
+  });
+
+  tearDown(() => tmp.deleteSync(recursive: true));
+
+  Future<void> loginAndInit() async {
+    await runner.run([
+      'login',
+      '--server',
+      '$server/',
+      '--token',
+      'good-token',
+    ]);
+    await runner.run(['init']);
+  }
+
+  test('login refuses a bad token and saves nothing', () async {
+    await expectLater(
+      runner.run(['login', '--server', server, '--token', 'bad']),
+      throwsA(
+        isA<CliException>().having(
+          (e) => e.message,
+          'message',
+          contains('refused this token'),
+        ),
+      ),
+    );
+    expect(users.loadCredentials, throwsA(isA<CliException>()));
+  });
+
+  test('login rejects something that is not a server address', () async {
+    await expectLater(
+      runner.run(['login', '--server', 'realbird', '--token', 'x']),
+      throwsA(isA<CliException>()),
+    );
+  });
+
+  test('init registers the app, writes realbird.yaml and keeps the private key out of the project', () async {
+    await loginAndInit();
+
+    final config = ProjectConfig.load(project);
+    expect(config.appId, appId);
+    expect(config.baseUrl, server);
+    expect(config.autoUpdate, isTrue);
+
+    final signer = await users.loadKey(appId);
+    expect(signer.publicKeyBase64, config.publicKey);
+
+    final seed = base64.encode(await signer.seed());
+    final inProject = project
+        .listSync(recursive: true)
+        .whereType<File>()
+        .map((f) => f.readAsStringSync())
+        .join();
+    expect(inProject, isNot(contains(seed)));
+    expect(
+      fake.requests.map((r) => r.body).join(),
+      isNot(contains(seed)),
+      reason: 'never sent to the server',
+    );
+  });
+
+  test('init refuses to overwrite an existing setup', () async {
+    await loginAndInit();
+    await expectLater(runner.run(['init']), throwsA(isA<CliException>()));
+  });
+
+  test(
+    'release sends the artifact for each platform under one release',
+    () async {
+      await loginAndInit();
+      await runner.run([
+        'release',
+        'android',
+        '--artifact',
+        file('libapp.so', 'android-v1').path,
+      ]);
+      await runner.run([
+        'release',
+        'ios',
+        '--artifact',
+        file('App', 'ios-v1').path,
+      ]);
+
+      expect(fake.releaseFlutter, '3.50.2');
+      expect(fake.releaseArtifacts.keys, ['android/arm64', 'ios/arm64']);
+      expect(utf8.decode(fake.releaseArtifacts['ios/arm64']!), 'ios-v1');
+    },
+  );
+
+  test(
+    'release refuses a second platform built with another Flutter',
+    () async {
+      await loginAndInit();
+      await runner.run([
+        'release',
+        'android',
+        '--artifact',
+        file('a', 'x').path,
+      ]);
+
+      await expectLater(
+        runner.run([
+          'release',
+          'ios',
+          '--artifact',
+          file('b', 'y').path,
+          '--flutter-version',
+          '3.47.7',
+        ]),
+        throwsA(
+          isA<CliException>().having(
+            (e) => e.message,
+            'message',
+            contains('3.50.2'),
+          ),
+        ),
+      );
+    },
+  );
+
+  test(
+    'patch signs each platform and goes live only when both are sent',
+    () async {
+      await loginAndInit();
+      await runner.run([
+        'release',
+        'android',
+        '--artifact',
+        file('a1', 'android-v1').path,
+      ]);
+      await runner.run([
+        'release',
+        'ios',
+        '--artifact',
+        file('i1', 'ios-v1').path,
+      ]);
+
+      await runner.run([
+        'patch',
+        'android',
+        '--artifact',
+        file('a2', 'android-v2').path,
+      ]);
+      expect(fake.patchState, 'draft');
+      expect(output.last, contains('still missing ios/arm64'));
+
+      await runner.run([
+        'patch',
+        'ios',
+        '--artifact',
+        file('i2', 'ios-v2').path,
+      ]);
+      expect(fake.patchState, 'active');
+      expect(output.last, contains('live on every platform'));
+
+      final config = ProjectConfig.load(project);
+      for (final (platform, newCode, oldCode) in [
+        ('android', 'android-v2', 'android-v1'),
+        ('ios', 'ios-v2', 'ios-v1'),
+      ]) {
+        final request = fake.patchArtifacts['$platform/arm64']!;
+        expect(request.body, 'diff($oldCode->$newCode)');
+        expect(
+          request.headers['X-Realbird-Download-SHA256'],
+          '${sha256.convert(request.bodyBytes)}',
+        );
+        expect(
+          request.headers['X-Realbird-Artifact-SHA256'],
+          '${sha256.convert(utf8.encode(newCode))}',
+        );
+
+        final identity = PatchIdentity(
+          appId: appId,
+          releaseVersion: '1.4.0+12',
+          platform: platform,
+          arch: 'arm64',
+          patchNumber: 1,
+          artifactSha256: request.headers['X-Realbird-Artifact-SHA256']!,
+        );
+        expect(
+          await PatchSigner.verify(
+            identity,
+            request.headers['X-Realbird-Signature']!,
+            config.publicKey,
+          ),
+          isTrue,
+        );
+      }
+    },
+  );
+
+  test(
+    'patch refuses to sign with a key that does not match realbird.yaml',
+    () async {
+      await loginAndInit();
+      await runner.run([
+        'release',
+        'android',
+        '--artifact',
+        file('a1', 'v1').path,
+      ]);
+      await users.saveKey(appId, await PatchSigner.generate());
+
+      await expectLater(
+        runner.run(['patch', 'android', '--artifact', file('a2', 'v2').path]),
+        throwsA(
+          isA<CliException>().having(
+            (e) => e.message,
+            'message',
+            contains('does not match'),
+          ),
+        ),
+      );
+      expect(fake.patchArtifacts, isEmpty);
+    },
+  );
+
+  test('patch rollback withdraws a patch', () async {
+    await loginAndInit();
+    await runner.run(['patch', 'rollback', '1']);
+    expect(fake.patchState, 'rolled_back');
+
+    await expectLater(
+      runner.run(['patch', 'rollback', 'abc']),
+      throwsA(isA<UsageException>()),
+    );
+  });
+
+  test('an unsupported architecture is a usage error', () async {
+    await loginAndInit();
+    await expectLater(
+      runner.run([
+        'release',
+        'ios',
+        '--arch',
+        'x64',
+        '--artifact',
+        file('a', 'x').path,
+      ]),
+      throwsA(isA<UsageException>()),
+    );
+  });
+}
