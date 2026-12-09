@@ -117,6 +117,7 @@ void main() {
   late FakeServer fake;
   late List<String> output;
   late CommandRunner<void> runner;
+  var buildNumber = 1;
 
   File file(String name, String content) =>
       File(p.join(tmp.path, name))..writeAsStringSync(content);
@@ -131,6 +132,7 @@ void main() {
       environment: const {},
     );
     fake = FakeServer();
+    buildNumber = 1;
     output = [];
     runner = buildRunner(
       Environment(
@@ -142,6 +144,10 @@ void main() {
         diff: (oldFile, newFile) async => utf8.encode(
           'diff(${oldFile.readAsStringSync()}->${newFile.readAsStringSync()})',
         ),
+        build: (project, platform, arch, out) async => {
+          for (final a in arch == null ? ['arm64', 'arm', 'x64'] : [arch])
+            a: utf8.encode('$platform-$a-v$buildNumber'),
+        },
       ),
     );
   });
@@ -412,4 +418,33 @@ void main() {
       throwsA(isA<UsageException>()),
     );
   });
+
+  test('without --artifact, release and patch build the app and cover every architecture', () async {
+    await loginAndInit();
+    await runner.run(['release', 'android']);
+    expect(fake.releaseArtifacts.keys, [
+      'android/arm64',
+      'android/arm',
+      'android/x64',
+    ]);
+
+    buildNumber = 2;
+    await runner.run(['patch', 'android']);
+    expect(fake.patchArtifacts.keys, hasLength(3));
+    expect(
+      fake.patchArtifacts['android/x64']!.body,
+      'diff(android-x64-v1->android-x64-v2)',
+    );
+    expect(fake.patchState, 'active');
+  });
+
+  test(
+    'a patch download is RBP1, the format, then the compressed code',
+    () async {
+      final code = file('new', 'new compiled code');
+      final packed = await fullPatch(file('old', 'old'), code);
+      expect(packed.sublist(0, 5), [...'RBP1'.codeUnits, 0]);
+      expect(utf8.decode(zlib.decode(packed.sublist(5))), 'new compiled code');
+    },
+  );
 }

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:archive/archive.dart';
 import 'package:args/command_runner.dart';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
@@ -26,9 +27,17 @@ class Environment {
     http.Client Function()? httpClient,
     Future<String> Function()? flutterVersion,
     Future<Uint8List> Function(File oldFile, File newFile)? diff,
+    Future<Map<String, Uint8List>> Function(
+      Directory project,
+      String platform,
+      String? arch,
+      void Function(String line) out,
+    )?
+    build,
   }) : httpClient = httpClient ?? http.Client.new,
        flutterVersion = flutterVersion ?? detectFlutterVersion,
-       diff = diff ?? externalBsdiff;
+       diff = diff ?? fullPatch,
+       build = build ?? flutterBuild;
 
   final Directory project;
   final UserStore users;
@@ -36,6 +45,15 @@ class Environment {
   final http.Client Function() httpClient;
   final Future<String> Function() flutterVersion;
   final Future<Uint8List> Function(File oldFile, File newFile) diff;
+
+  /// Compiles the app and returns its compiled Dart code for each architecture built.
+  final Future<Map<String, Uint8List>> Function(
+    Directory project,
+    String platform,
+    String? arch,
+    void Function(String line) out,
+  )
+  build;
 
   ApiClient api([Credentials? credentials]) {
     final c = credentials ?? users.loadCredentials();
@@ -79,34 +97,88 @@ Future<String> detectFlutterVersion() async {
   );
 }
 
-/// Produces a bsdiff patch with an external `bsdiff` tool (REALBIRD_BSDIFF or PATH).
+/// Packs the new compiled Dart code as a patch download (SPEC § 4.1): "RBP1", the
+/// format byte, then the content.
 ///
-/// Temporary: the CLI will ship its own diff once the engine side settles the exact format.
-Future<Uint8List> externalBsdiff(File oldFile, File newFile) async {
-  final tool = Platform.environment['REALBIRD_BSDIFF'] ?? 'bsdiff';
-  final tmp = await Directory.systemTemp.createTemp('realbird-diff');
-  try {
-    final output = File(p.join(tmp.path, 'out.patch'));
-    final ProcessResult result;
-    try {
-      result = await Process.run(tool, [
-        oldFile.path,
-        newFile.path,
-        output.path,
-      ]);
-    } on ProcessException {
-      throw CliException(
-        'No `bsdiff` tool found. Install bsdiff, set REALBIRD_BSDIFF to its path, '
-        'or pass a ready-made diff with --diff.',
-      );
-    }
-    if (result.exitCode != 0 || !output.existsSync()) {
-      throw CliException('bsdiff failed: ${result.stderr}'.trim());
-    }
-    return await output.readAsBytes();
-  } finally {
-    await tmp.delete(recursive: true);
+/// Format 0 carries the whole new code, zlib-compressed. A binary diff against the
+/// release (smaller downloads) will be another format byte, without protocol change.
+Future<Uint8List> fullPatch(File oldFile, File newFile) async {
+  final packed = BytesBuilder(copy: false)
+    ..add(const [0x52, 0x42, 0x50, 0x31, 0])
+    ..add(zlib.encode(await newFile.readAsBytes()));
+  return packed.takeBytes();
+}
+
+const _androidAbis = {
+  'arm64-v8a': 'arm64',
+  'armeabi-v7a': 'arm',
+  'x86_64': 'x64',
+};
+
+/// Builds the release APK with the Flutter on PATH and reads the compiled Dart code
+/// (`libapp.so`) of each architecture out of it.
+Future<Map<String, Uint8List>> flutterBuild(
+  Directory project,
+  String platform,
+  String? arch,
+  void Function(String line) out,
+) async {
+  if (platform != 'android') {
+    throw CliException(
+      'Building for iOS needs the Realbird engine, which is not available yet.\n'
+      'Android and iOS will ship together; until then only Android can be tried.',
+    );
   }
+
+  final args = [
+    'build',
+    'apk',
+    '--release',
+    if (arch != null) ...['--target-platform', 'android-$arch'],
+  ];
+  out('Running flutter ${args.join(' ')} ...');
+  final ProcessResult result;
+  try {
+    result = await Process.run(
+      'flutter',
+      args,
+      workingDirectory: project.path,
+      runInShell: true,
+    );
+  } on ProcessException {
+    throw CliException('Cannot run `flutter`. Is it on your PATH?');
+  }
+  if (result.exitCode != 0) {
+    throw CliException(
+      'flutter build failed:\n${result.stdout}\n${result.stderr}'.trim(),
+    );
+  }
+
+  final apk = File(
+    p.join(
+      project.path,
+      'build',
+      'app',
+      'outputs',
+      'flutter-apk',
+      'app-release.apk',
+    ),
+  );
+  if (!apk.existsSync())
+    throw CliException('Build output not found: ${apk.path}');
+
+  final found = <String, Uint8List>{};
+  for (final file in ZipDecoder().decodeBytes(await apk.readAsBytes())) {
+    final parts = file.name.split('/');
+    if (parts.length == 3 && parts[0] == 'lib' && parts[2] == 'libapp.so') {
+      final name = _androidAbis[parts[1]];
+      if (name != null) found[name] = file.readBytes()!;
+    }
+  }
+  if (found.isEmpty)
+    throw CliException('No compiled Dart code (libapp.so) in ${apk.path}.');
+  out('Built ${apk.path}');
+  return found;
 }
 
 abstract class _RealbirdCommand extends Command<void> {
@@ -114,18 +186,22 @@ abstract class _RealbirdCommand extends Command<void> {
 
   final Environment env;
 
-  /// Checks the platform and arch arguments and returns them.
-  ({String platform, String arch}) target() {
+  /// The compiled Dart code to send, by architecture: the file given with --artifact,
+  /// or what building the app here produces.
+  Future<Map<String, Uint8List>> artifacts() async {
     final rest = argResults!.rest;
     if (rest.length != 1 || !_archs.containsKey(rest.first)) {
       usageException('Give one platform: android or ios.');
     }
     final platform = rest.first;
-    final arch = argResults!.option('arch')!;
-    if (!_archs[platform]!.contains(arch)) {
+    final arch = argResults!.option('arch');
+    if (arch != null && !_archs[platform]!.contains(arch)) {
       usageException('$platform supports: ${_archs[platform]!.join(', ')}.');
     }
-    return (platform: platform, arch: arch);
+    if (argResults!.option('artifact') != null) {
+      return {arch ?? 'arm64': await existingFile('artifact').readAsBytes()};
+    }
+    return env.build(env.project, platform, arch, env.out);
   }
 
   File existingFile(String option) {
@@ -143,13 +219,12 @@ abstract class _RealbirdCommand extends Command<void> {
     argParser
       ..addOption(
         'arch',
-        defaultsTo: 'arm64',
-        help: 'CPU architecture of the artifact.',
+        help: 'Only this CPU architecture. Defaults to every architecture of the build\n(arm64 with --artifact).',
       )
       ..addOption(
         'artifact',
         valueHelp: 'file',
-        help: 'Compiled Dart code to send (libapp.so on Android).\nTemporary: the CLI will build it itself once the Realbird engine exists.',
+        help: 'Compiled Dart code to send (libapp.so on Android), instead of building the app here.',
       )
       ..addOption(
         'flutter-version',
@@ -301,15 +376,15 @@ class ReleaseCommand extends _RealbirdCommand {
       'Send a store release to your server. It becomes the base of later patches.';
 
   @override
-  String get invocation => 'realbird release <android|ios> --artifact <file>';
+  String get invocation => 'realbird release <android|ios>';
 
   @override
   Future<void> run() async {
-    final t = target();
-    final artifact = existingFile('artifact');
     final config = ProjectConfig.load(env.project);
     final version = readPubspecVersion(env.project);
     final flutter = await flutterVersion();
+    final platform = argResults!.rest.isEmpty ? '' : argResults!.rest.first;
+    final built = await artifacts();
 
     final api = env.api();
     try {
@@ -326,16 +401,18 @@ class ReleaseCommand extends _RealbirdCommand {
         }
       }
 
-      final sent = await api.putReleaseArtifact(
-        config.appId,
-        version,
-        t.platform,
-        t.arch,
-        await artifact.readAsBytes(),
-      );
-      env.out(
-        'Release $version (${t.platform}/${t.arch}) sent: ${sent['size']} bytes, sha256 ${sent['sha256']}.',
-      );
+      for (final MapEntry(key: arch, value: bytes) in built.entries) {
+        final sent = await api.putReleaseArtifact(
+          config.appId,
+          version,
+          platform,
+          arch,
+          bytes,
+        );
+        env.out(
+          'Release $version ($platform/$arch) sent: ${sent['size']} bytes, sha256 ${sent['sha256']}.',
+        );
+      }
     } finally {
       api.close();
     }
@@ -349,7 +426,7 @@ class PatchCommand extends _RealbirdCommand {
       ..addOption(
         'diff',
         valueHelp: 'file',
-        help: 'A ready-made bsdiff of the release artifact, instead of computing it.',
+        help: 'A ready-made patch file, instead of packing it here.',
       )
       ..addFlag(
         'activate',
@@ -370,7 +447,7 @@ class PatchCommand extends _RealbirdCommand {
       'realbird patch rollback <number> withdraws a patch.';
 
   @override
-  String get invocation => 'realbird patch <android|ios> --artifact <file>';
+  String get invocation => 'realbird patch <android|ios>';
 
   @override
   Future<void> run() async {
@@ -380,8 +457,6 @@ class PatchCommand extends _RealbirdCommand {
     if (rest.isNotEmpty && rest.first == 'activate')
       return _activate(rest.skip(1).toList());
 
-    final t = target();
-    final artifact = existingFile('artifact');
     final config = ProjectConfig.load(env.project);
     final version = readPubspecVersion(env.project);
     final flutter = await flutterVersion();
@@ -392,63 +467,72 @@ class PatchCommand extends _RealbirdCommand {
         'Published apps would reject this patch.',
       );
     }
+    final platform = rest.isEmpty ? '' : rest.first;
+    final built = await artifacts();
+    if (argResults!.option('diff') != null && built.length != 1) {
+      usageException('--diff holds one architecture: give --arch too.');
+    }
 
     final api = env.api();
     final tmp = await Directory.systemTemp.createTemp('realbird-patch');
     try {
       final patch = await api.createPatch(config.appId, version, flutter);
       final number = patch['number'] as int;
+      var missing = <String>[];
 
-      final newBytes = await artifact.readAsBytes();
-      final Uint8List diff;
-      if (argResults!.option('diff') != null) {
-        diff = await existingFile('diff').readAsBytes();
-      } else {
-        final base = await api.getReleaseArtifact(
+      for (final MapEntry(key: arch, value: newBytes) in built.entries) {
+        final Uint8List diff;
+        if (argResults!.option('diff') != null) {
+          diff = await existingFile('diff').readAsBytes();
+        } else {
+          final base = await api.getReleaseArtifact(
+            config.appId,
+            version,
+            platform,
+            arch,
+          );
+          if (sha256.convert(base.bytes).toString() != base.sha256) {
+            throw CliException(
+              'The release artifact was corrupted in transit. Try again.',
+            );
+          }
+          final baseFile = File(p.join(tmp.path, 'release-$arch.bin'))
+            ..writeAsBytesSync(base.bytes);
+          final newFile = File(p.join(tmp.path, 'new-$arch.bin'))
+            ..writeAsBytesSync(newBytes);
+          diff = await env.diff(baseFile, newFile);
+        }
+
+        // What devices will run once the patch is unpacked: the code compiled here, exactly.
+        final artifactSha256 = sha256.convert(newBytes).toString();
+        final signature = await signer.sign(
+          PatchIdentity(
+            appId: config.appId,
+            releaseVersion: version,
+            platform: platform,
+            arch: arch,
+            patchNumber: number,
+            artifactSha256: artifactSha256,
+          ),
+        );
+
+        final sent = await api.putPatchArtifact(
           config.appId,
           version,
-          t.platform,
-          t.arch,
+          number,
+          platform,
+          arch,
+          diff,
+          downloadSha256: sha256.convert(diff).toString(),
+          artifactSha256: artifactSha256,
+          signature: signature,
         );
-        if (sha256.convert(base.bytes).toString() != base.sha256) {
-          throw CliException(
-            'The release artifact was corrupted in transit. Try again.',
-          );
-        }
-        final baseFile = File(p.join(tmp.path, 'release.bin'))
-          ..writeAsBytesSync(base.bytes);
-        diff = await env.diff(baseFile, artifact);
+        env.out(
+          'Patch $number for $version ($platform/$arch) sent: ${sent['download_size']} bytes, signed.',
+        );
+        missing = (sent['missing_targets'] as List).cast<String>();
       }
 
-      // What devices will run after applying the diff: the code compiled here, exactly.
-      final artifactSha256 = sha256.convert(newBytes).toString();
-      final signature = await signer.sign(
-        PatchIdentity(
-          appId: config.appId,
-          releaseVersion: version,
-          platform: t.platform,
-          arch: t.arch,
-          patchNumber: number,
-          artifactSha256: artifactSha256,
-        ),
-      );
-
-      final sent = await api.putPatchArtifact(
-        config.appId,
-        version,
-        number,
-        t.platform,
-        t.arch,
-        diff,
-        downloadSha256: sha256.convert(diff).toString(),
-        artifactSha256: artifactSha256,
-        signature: signature,
-      );
-      env.out(
-        'Patch $number for $version (${t.platform}/${t.arch}) sent: ${sent['download_size']} bytes, signed.',
-      );
-
-      final missing = (sent['missing_targets'] as List).cast<String>();
       if (missing.isNotEmpty) {
         env.out(
           'Not live yet: still missing ${missing.join(', ')}. Android and iOS go out together.',
