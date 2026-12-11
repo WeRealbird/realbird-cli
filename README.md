@@ -39,7 +39,8 @@ Then open a new terminal.
    type it. No password, no web page. The code lasts 15 minutes and works once. Run the same
    command on another machine to sign in there.
 2. At the root of your Flutter app: `realbird init`. Back up the private key it mentions.
-3. Add the SDK and start it (see `realbird-flutter-sdk`).
+3. Add the SDK (`flutter pub add realbird`) and start it: see
+   [pub.dev/packages/realbird](https://pub.dev/packages/realbird).
 4. `realbird release android`: builds the APK and sends the release. **Install that APK now**
    (`adb install -r build/app/outputs/flutter-apk/app-release.apk`), before changing any code.
 5. Change some Dart code, then `realbird patch android`.
