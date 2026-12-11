@@ -88,7 +88,7 @@ by the `version` of its `pubspec.yaml`.
 | `login` | `--token <token>`, `--server <url>` (self-hosted only) |
 | `init` | `--name <name>` (defaults to the project folder name) |
 | `release <android\|ios\|all>` | `--arch <arm64\|arm\|x64>`, `--artifact <file>`, `--flutter-version <v>` |
-| `patch <android\|ios\|all>` | `--arch`, `--artifact <file>`, `--diff <file>`, `--delta` (experimental), `--[no-]activate`, `--flutter-version <v>` |
+| `patch <android\|ios\|all>` | `--arch`, `--artifact <file>`, `--diff <file>`, `--[no-]delta`, `--[no-]activate`, `--flutter-version <v>` |
 | `patch activate <number>` | |
 | `patch rollback <number>` | |
 
@@ -99,8 +99,9 @@ by the `version` of its `pubspec.yaml`.
   building here, for one architecture (`arm64` unless `--arch` says otherwise). `--diff <file>`
   sends a ready-made patch file instead of packing it; it needs `--arch` when building here.
 - **iOS.** In progress. `release ios` and `patch ios` without `--artifact` stop with a message.
-- **Patch size.** A patch carries the whole compiled Dart code, compressed (format 0 of the
-  `RBP1` patch file). Smaller patches, reduced to the differences, are coming.
+- **Patch size.** A patch only carries what changed since the release: a few kilobytes for a
+  small fix. A release published with an older SDK gets the whole code instead; `--no-delta`
+  forces that.
 - **Platforms.** Patch Android alone, iOS alone, or both at once with `realbird release all`
   and `realbird patch all`. A patch never waits for the other platform; it carries every
   architecture of the platform it covers.

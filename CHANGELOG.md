@@ -21,8 +21,9 @@ may still change.
   The patch goes live as soon as it has every architecture of its platform.
 - `release` and `patch` take `android`, `ios`, or `all` for both. iOS is in progress: alone it
   stops with `iOS is coming soon`, with `all` it is skipped.
-- `patch --delta` (optional, experimental): sends only the difference with the release
-  (`RBP1` format 1). Keep the default until the SDK that reads this format is published.
+- Patches only carry what changed since the release: much smaller downloads. On by default
+  when the release embeds an SDK that reads this format; `--delta` and `--no-delta` force the
+  choice.
 - Removed before the first release: the external `bsdiff` tool and `REALBIRD_BSDIFF`.
 - `patch activate <number>`: puts live a complete patch sent with `--no-activate`.
 - `patch rollback <number>`: withdraws a patch.
