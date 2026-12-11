@@ -32,6 +32,23 @@ class ApiClient {
     return (json['apps'] as List).cast<Map<String, dynamic>>();
   }
 
+  /// Asks the server to email a one-time code. Needs no token.
+  Future<void> requestSignup(String email) async {
+    await _send('POST', '/signup', json: {'email': email});
+  }
+
+  /// Exchanges the emailed code for an API token. Needs no token.
+  Future<String> verifySignup(String email, String code) async {
+    final json = await _json(
+      await _send(
+        'POST',
+        '/signup/verify',
+        json: {'email': email, 'code': code},
+      ),
+    );
+    return json['token'] as String;
+  }
+
   Future<Map<String, dynamic>> createApp(String name) async =>
       _json(await _send('POST', '/apps', json: {'name': name}));
 

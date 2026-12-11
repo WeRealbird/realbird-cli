@@ -19,6 +19,8 @@ const server = 'https://realbird.test';
 /// A tiny in-memory stand-in for realbird-server: enough of SPEC § 7 to drive the CLI.
 class FakeServer {
   final requests = <http.Request>[];
+  var signupOpen = true;
+  final signupEmails = <String>[];
   final releaseArtifacts = <String, Uint8List>{};
   final patchArtifacts = <String, http.Request>{};
   String? releaseFlutter;
@@ -30,6 +32,18 @@ class FakeServer {
 
   Future<http.Response> handle(http.Request request) async {
     requests.add(request);
+    final open = Uri.decodeFull(request.url.path).replaceFirst('/api/v1', '');
+    if (open == '/signup') {
+      if (!signupOpen)
+        return _json(403, {'code': 'signup_disabled', 'message': 'closed'});
+      signupEmails.add(jsonDecode(request.body)['email'] as String);
+      return _json(202, {'message': 'sent'});
+    }
+    if (open == '/signup/verify') {
+      return jsonDecode(request.body)['code'] == '123456'
+          ? _json(201, {'token': 'good-token'})
+          : _json(422, {'code': 'invalid_code', 'message': 'wrong'});
+    }
     if (request.headers['Authorization'] != 'Bearer good-token') {
       return _json(401, {
         'code': 'unauthenticated',
@@ -118,6 +132,7 @@ void main() {
   late List<String> output;
   late CommandRunner<void> runner;
   var buildNumber = 1;
+  final typed = <String>[];
 
   File file(String name, String content) =>
       File(p.join(tmp.path, name))..writeAsStringSync(content);
@@ -133,6 +148,7 @@ void main() {
     );
     fake = FakeServer();
     buildNumber = 1;
+    typed.clear();
     output = [];
     runner = buildRunner(
       Environment(
@@ -141,6 +157,7 @@ void main() {
         out: output.add,
         httpClient: () => MockClient(fake.handle),
         flutterVersion: () async => '3.50.2',
+        readLine: () => typed.isEmpty ? null : typed.removeAt(0),
         diff: (oldFile, newFile) async => utf8.encode(
           'diff(${oldFile.readAsStringSync()}->${newFile.readAsStringSync()})',
         ),
@@ -447,4 +464,51 @@ void main() {
       expect(utf8.decode(zlib.decode(packed.sublist(5))), 'new compiled code');
     },
   );
+
+  test('signup emails a code and saves the token it buys', () async {
+    typed.addAll(['dev@example.test', '123456']);
+    await runner.run(['signup', '--server', 'http://server.test']);
+
+    expect(fake.signupEmails, ['dev@example.test']);
+    expect(users.loadCredentials().token, 'good-token');
+    expect(output.last, contains('Signed in'));
+  });
+
+  test('signup explains a wrong code and a closed server', () async {
+    typed.add('000000');
+    await expectLater(
+      runner.run([
+        'signup',
+        '--server',
+        'http://server.test',
+        '--email',
+        'dev@example.test',
+      ]),
+      throwsA(
+        isA<CliException>().having(
+          (e) => e.message,
+          'message',
+          contains('wrong or expired'),
+        ),
+      ),
+    );
+
+    fake.signupOpen = false;
+    await expectLater(
+      runner.run([
+        'signup',
+        '--server',
+        'http://server.test',
+        '--email',
+        'dev@example.test',
+      ]),
+      throwsA(
+        isA<CliException>().having(
+          (e) => e.message,
+          'message',
+          contains('realbird login'),
+        ),
+      ),
+    );
+  });
 }

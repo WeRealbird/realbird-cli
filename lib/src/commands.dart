@@ -34,7 +34,9 @@ class Environment {
       void Function(String line) out,
     )?
     build,
-  }) : httpClient = httpClient ?? http.Client.new,
+    String? Function()? readLine,
+  }) : readLine = readLine ?? (() => stdin.readLineSync()),
+       httpClient = httpClient ?? http.Client.new,
        flutterVersion = flutterVersion ?? detectFlutterVersion,
        diff = diff ?? fullPatch,
        build = build ?? flutterBuild;
@@ -44,6 +46,9 @@ class Environment {
   final void Function(String line) out;
   final http.Client Function() httpClient;
   final Future<String> Function() flutterVersion;
+
+  /// One line typed by the user, or null when there is no input.
+  final String? Function() readLine;
   final Future<Uint8List> Function(File oldFile, File newFile) diff;
 
   /// Compiles the app and returns its compiled Dart code for each architecture built.
@@ -70,6 +75,7 @@ CommandRunner<void> buildRunner(Environment env) =>
         'realbird',
         'Open source, self-hostable code push for Flutter.',
       )
+      ..addCommand(SignupCommand(env))
       ..addCommand(LoginCommand(env))
       ..addCommand(InitCommand(env))
       ..addCommand(AppsCommand(env))
@@ -262,7 +268,7 @@ class LoginCommand extends _RealbirdCommand {
         argResults!.option('token') ?? Platform.environment['REALBIRD_TOKEN'];
     if (token == null || token.isEmpty) {
       env.out('Paste your API token, then press Enter:');
-      token = stdin.readLineSync()?.trim();
+      token = env.readLine()?.trim();
     }
     if (token == null || token.isEmpty) throw CliException('No token given.');
 
@@ -279,6 +285,82 @@ class LoginCommand extends _RealbirdCommand {
 
     env.users.saveCredentials(credentials);
     env.out('Logged in to $baseUrl.');
+  }
+}
+
+class SignupCommand extends _RealbirdCommand {
+  SignupCommand(super.env) {
+    argParser
+      ..addOption(
+        'server',
+        mandatory: true,
+        valueHelp: 'url',
+        help: 'Address of a realbird-server that accepts sign-ups.',
+      )
+      ..addOption('email', help: 'Your email address. Asked for when omitted.')
+      ..addOption(
+        'code',
+        help:
+            'The code received by email, to finish a sign-up started earlier.',
+      );
+  }
+
+  @override
+  String get name => 'signup';
+
+  @override
+  String get description =>
+      'Create an account (or sign in again) with your email address.\n'
+      'The server emails a code; typing it here saves your API token.';
+
+  @override
+  Future<void> run() async {
+    final baseUrl = normalizeBaseUrl(argResults!.option('server')!);
+    final api = env.api(Credentials(baseUrl: baseUrl, token: ''));
+    try {
+      var email = argResults!.option('email');
+      if (email == null || email.isEmpty) {
+        env.out('Your email address:');
+        email = env.readLine()?.trim();
+      }
+      if (email == null || email.isEmpty) throw CliException('No email given.');
+
+      var code = argResults!.option('code');
+      try {
+        if (code == null || code.isEmpty) {
+          await api.requestSignup(email);
+          env.out('A code was sent to $email. Type it here, then press Enter:');
+          code = env.readLine()?.trim();
+        }
+        if (code == null || code.isEmpty) {
+          throw CliException(
+            'No code given. Finish later with: realbird signup --server $baseUrl --email $email --code <code>',
+          );
+        }
+        final token = await api.verifySignup(email, code);
+        env.users.saveCredentials(Credentials(baseUrl: baseUrl, token: token));
+      } on ApiError catch (e) {
+        if (e.code == 'signup_disabled') {
+          throw CliException(
+            '$baseUrl does not accept sign-ups. Ask its administrator for a token, then run `realbird login`.',
+          );
+        }
+        if (e.code == 'invalid_code') {
+          throw CliException(
+            'This code is wrong or expired. Run the command again for a new one.',
+          );
+        }
+        if (e.status == 429) {
+          throw CliException(
+            'Too many tries. Wait a few minutes, then try again.',
+          );
+        }
+        rethrow;
+      }
+      env.out('Signed in to $baseUrl as $email.');
+    } finally {
+      api.close();
+    }
   }
 }
 
