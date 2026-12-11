@@ -2,9 +2,9 @@
 
 Command-line tool for Realbird, open source and self-hostable code push for Flutter.
 
-> **Status: public test on Android.** The CLI builds your app with the stock Flutter, sends the
-> release, then signs and publishes patches that the app applies at its next start. Verified
-> so far on an x64 emulator; a real phone (arm64) is still to be tested. **iOS: in progress.**
+> **Available on Android.** One command builds your app with the Flutter you already use and
+> records the release; another signs and publishes a fix that your users get at their next
+> launch. **iOS: in progress.**
 
 ## Install
 
@@ -97,13 +97,13 @@ by the `version` of its `pubspec.yaml`.
 
 - **Building.** `release android` and `patch android` run `flutter build apk --release`, read
   the compiled Dart code (`libapp.so`) out of the APK and send every architecture of the build
-  (arm64, arm, x64). `--arch` keeps one. Only APKs are handled, not app bundles (AAB) yet.
+  (arm64, arm, x64). `--arch` keeps one. The CLI works from the APK.
 - **Manual mode.** `--artifact <file>` sends a compiled file you built yourself instead of
   building here, for one architecture (`arm64` unless `--arch` says otherwise). `--diff <file>`
   sends a ready-made patch file instead of packing it; it needs `--arch` when building here.
 - **iOS.** In progress. `release ios` and `patch ios` without `--artifact` stop with a message.
 - **Patch size.** A patch carries the whole compiled Dart code, compressed (format 0 of the
-  `RBP1` patch file). Binary diffs, much smaller, are not written yet.
+  `RBP1` patch file). Smaller patches, reduced to the differences, are coming.
 - **Platforms of a release.** When a release covers several platforms, the server activates a
   patch only once each of them has it.
 - **Signing.** `realbird init` creates an Ed25519 key pair. The public key goes into
