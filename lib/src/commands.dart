@@ -74,7 +74,7 @@ class Environment {
 CommandRunner<void> buildRunner(Environment env) =>
     CommandRunner<void>(
         'realbird',
-        'Open source, self-hostable code push for Flutter.',
+        'Code push for Flutter: ship Dart fixes to installed apps.',
       )
       ..addCommand(SignupCommand(env))
       ..addCommand(LoginCommand(env))
@@ -307,8 +307,7 @@ class LoginCommand extends _RealbirdCommand {
   String get name => 'login';
 
   @override
-  String get description =>
-      'Save the address and API token of your realbird-server.';
+  String get description => 'Sign in with an API token you already have.';
 
   @override
   Future<void> run() async {
@@ -417,7 +416,7 @@ class InitCommand extends _RealbirdCommand {
   InitCommand(super.env) {
     argParser.addOption(
       'name',
-      help: 'App name on the server. Defaults to the project folder name.',
+      help: 'App name. Defaults to the project folder name.',
     );
   }
 
@@ -426,7 +425,7 @@ class InitCommand extends _RealbirdCommand {
 
   @override
   String get description =>
-      'Register this Flutter project on your server and create its signing key.';
+      'Register this Flutter project and create its signing key.';
 
   @override
   Future<void> run() async {
@@ -476,7 +475,7 @@ class AppsCommand extends _RealbirdCommand {
   String get name => 'apps';
 
   @override
-  String get description => 'List the apps on your server.';
+  String get description => 'List your apps.';
 
   @override
   Future<void> run() async {
@@ -504,7 +503,7 @@ class ReleaseCommand extends _RealbirdCommand {
 
   @override
   String get description =>
-      'Send a store release to your server. It becomes the base of later patches.';
+      'Send a store release. It becomes the base of later patches.';
 
   @override
   String get invocation => 'realbird release <android|ios|all>';
