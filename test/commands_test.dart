@@ -26,9 +26,18 @@ class FakeServer {
   String? releaseFlutter;
   String patchState = 'draft';
 
-  List<String> get missing => releaseArtifacts.keys
-      .where((t) => !patchArtifacts.containsKey(t))
-      .toList();
+  /// Like the server: a patch covers every architecture of the platforms it touches.
+  List<String> get missing {
+    final platforms = patchArtifacts.keys
+        .map((t) => t.split('/').first)
+        .toSet();
+    return releaseArtifacts.keys
+        .where(
+          (t) => platforms.isEmpty || platforms.contains(t.split('/').first),
+        )
+        .where((t) => !patchArtifacts.containsKey(t))
+        .toList();
+  }
 
   Future<http.Response> handle(http.Request request) async {
     requests.add(request);
@@ -161,9 +170,13 @@ void main() {
         diff: (oldFile, newFile) async => utf8.encode(
           'diff(${oldFile.readAsStringSync()}->${newFile.readAsStringSync()})',
         ),
-        build: (project, platform, arch, out) async => {
-          for (final a in arch == null ? ['arm64', 'arm', 'x64'] : [arch])
-            a: utf8.encode('$platform-$a-v$buildNumber'),
+        build: (project, platform, arch, out) async {
+          if (platform == 'ios')
+            throw PlatformUnavailable('iOS is coming soon.');
+          return {
+            for (final a in arch == null ? ['arm64', 'arm', 'x64'] : [arch])
+              a: utf8.encode('$platform-$a-v$buildNumber'),
+          };
         },
       ),
     );
@@ -288,7 +301,7 @@ void main() {
   );
 
   test(
-    'patch signs each platform and goes live only when both are sent',
+    'patch signs each platform, and each platform can be patched on its own',
     () async {
       await loginAndInit();
       await runner.run([
@@ -309,9 +322,10 @@ void main() {
         'android',
         '--artifact',
         file('a2', 'android-v2').path,
+        '--no-activate',
       ]);
       expect(fake.patchState, 'draft');
-      expect(output.last, contains('still missing ios/arm64'));
+      expect(output.last, contains('complete but not active'));
 
       await runner.run([
         'patch',
@@ -320,7 +334,7 @@ void main() {
         file('i2', 'ios-v2').path,
       ]);
       expect(fake.patchState, 'active');
-      expect(output.last, contains('live on every platform'));
+      expect(output.last, contains('live on ios'));
 
       final config = ProjectConfig.load(project);
       for (final (platform, newCode, oldCode) in [
@@ -510,5 +524,43 @@ void main() {
         ),
       ),
     );
+  });
+
+  test(
+    'all sends every platform that can be built, and says which one is skipped',
+    () async {
+      await loginAndInit();
+      await runner.run(['release', 'all']);
+      expect(fake.releaseArtifacts.keys, [
+        'android/arm64',
+        'android/arm',
+        'android/x64',
+      ]);
+      expect(output, contains(contains('ios: skipped')));
+
+      buildNumber = 2;
+      await runner.run(['patch', 'all']);
+      expect(fake.patchState, 'active');
+      expect(output.last, contains('live on android'));
+
+      await expectLater(
+        runner.run(['release', 'ios']),
+        throwsA(
+          isA<CliException>().having(
+            (e) => e.message,
+            'message',
+            contains('coming soon'),
+          ),
+        ),
+      );
+    },
+  );
+
+  test('without --server, signup goes to the hosted service', () async {
+    expect(defaultServer, 'https://api.realbird.dev');
+    typed.addAll(['dev@example.test', '123456']);
+    await runner.run(['signup']);
+    expect(fake.requests.first.url.host, 'api.realbird.dev');
+    expect(users.loadCredentials().baseUrl, defaultServer);
   });
 }

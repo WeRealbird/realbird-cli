@@ -17,3 +17,8 @@ class ApiError extends CliException {
   final String code;
   final Map<String, dynamic> body;
 }
+
+/// A platform the CLI cannot build for yet.
+class PlatformUnavailable extends CliException {
+  PlatformUnavailable(super.message);
+}

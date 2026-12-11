@@ -130,9 +130,8 @@ Future<Map<String, Uint8List>> flutterBuild(
   void Function(String line) out,
 ) async {
   if (platform != 'android') {
-    throw CliException(
-      'Building for iOS needs the Realbird engine, which is not available yet.\n'
-      'Android and iOS will ship together; until then only Android can be tried.',
+    throw PlatformUnavailable(
+      'iOS is coming soon. Android is available today.',
     );
   }
 
@@ -187,6 +186,9 @@ Future<Map<String, Uint8List>> flutterBuild(
   return found;
 }
 
+/// The hosted Realbird service: where the CLI signs in when no --server is given.
+const defaultServer = 'https://api.realbird.dev';
+
 abstract class _RealbirdCommand extends Command<void> {
   _RealbirdCommand(this.env);
 
@@ -194,12 +196,7 @@ abstract class _RealbirdCommand extends Command<void> {
 
   /// The compiled Dart code to send, by architecture: the file given with --artifact,
   /// or what building the app here produces.
-  Future<Map<String, Uint8List>> artifacts() async {
-    final rest = argResults!.rest;
-    if (rest.length != 1 || !_archs.containsKey(rest.first)) {
-      usageException('Give one platform: android or ios.');
-    }
-    final platform = rest.first;
+  Future<Map<String, Uint8List>> artifacts(String platform) async {
     final arch = argResults!.option('arch');
     if (arch != null && !_archs[platform]!.contains(arch)) {
       usageException('$platform supports: ${_archs[platform]!.join(', ')}.');
@@ -208,6 +205,44 @@ abstract class _RealbirdCommand extends Command<void> {
       return {arch ?? 'arm64': await existingFile('artifact').readAsBytes()};
     }
     return env.build(env.project, platform, arch, env.out);
+  }
+
+  /// The platforms asked for: `android`, `ios`, both, or `all`. Each one is sent on its
+  /// own: an app may ship and patch one platform without the other.
+  List<String> platforms() {
+    final rest = argResults!.rest;
+    final asked = rest.contains('all')
+        ? _archs.keys.toList()
+        : rest.toSet().toList();
+    if (asked.isEmpty || asked.any((name) => !_archs.containsKey(name))) {
+      usageException('Give the platform: android, ios, or all for both.');
+    }
+    if (asked.length > 1) {
+      for (final option in [
+        'arch',
+        'artifact',
+        if (argParser.options.containsKey('diff')) 'diff',
+      ]) {
+        if (argResults!.option(option) != null) {
+          usageException('--$option works with one platform at a time.');
+        }
+      }
+    }
+    return asked;
+  }
+
+  /// iOS is not available yet: with several platforms it is skipped, alone it is an error.
+  Future<Map<String, Uint8List>?> artifactsOrSkip(
+    String platform, {
+    required bool alone,
+  }) async {
+    try {
+      return await artifacts(platform);
+    } on PlatformUnavailable catch (e) {
+      if (alone) throw CliException(e.message);
+      env.out('$platform: skipped. ${e.message}');
+      return null;
+    }
   }
 
   File existingFile(String option) {
@@ -244,9 +279,9 @@ class LoginCommand extends _RealbirdCommand {
     argParser
       ..addOption(
         'server',
-        mandatory: true,
+        defaultsTo: defaultServer,
         valueHelp: 'url',
-        help: 'Address of your realbird-server.',
+        help: 'Address of the server. Give it only for a server you host yourself.',
       )
       ..addOption(
         'token',
@@ -293,9 +328,9 @@ class SignupCommand extends _RealbirdCommand {
     argParser
       ..addOption(
         'server',
-        mandatory: true,
+        defaultsTo: defaultServer,
         valueHelp: 'url',
-        help: 'Address of a realbird-server that accepts sign-ups.',
+        help: 'Address of the server. Give it only for a server you host yourself.',
       )
       ..addOption('email', help: 'Your email address. Asked for when omitted.')
       ..addOption(
@@ -458,15 +493,20 @@ class ReleaseCommand extends _RealbirdCommand {
       'Send a store release to your server. It becomes the base of later patches.';
 
   @override
-  String get invocation => 'realbird release <android|ios>';
+  String get invocation => 'realbird release <android|ios|all>';
 
   @override
   Future<void> run() async {
     final config = ProjectConfig.load(env.project);
     final version = readPubspecVersion(env.project);
     final flutter = await flutterVersion();
-    final platform = argResults!.rest.isEmpty ? '' : argResults!.rest.first;
-    final built = await artifacts();
+    final asked = platforms();
+    final builds = <String, Map<String, Uint8List>>{};
+    for (final platform in asked) {
+      final built = await artifactsOrSkip(platform, alone: asked.length == 1);
+      if (built != null) builds[platform] = built;
+    }
+    if (builds.isEmpty) throw CliException('Nothing to send.');
 
     final api = env.api();
     try {
@@ -483,17 +523,19 @@ class ReleaseCommand extends _RealbirdCommand {
         }
       }
 
-      for (final MapEntry(key: arch, value: bytes) in built.entries) {
-        final sent = await api.putReleaseArtifact(
-          config.appId,
-          version,
-          platform,
-          arch,
-          bytes,
-        );
-        env.out(
-          'Release $version ($platform/$arch) sent: ${sent['size']} bytes, sha256 ${sent['sha256']}.',
-        );
+      for (final MapEntry(key: platform, value: built) in builds.entries) {
+        for (final MapEntry(key: arch, value: bytes) in built.entries) {
+          final sent = await api.putReleaseArtifact(
+            config.appId,
+            version,
+            platform,
+            arch,
+            bytes,
+          );
+          env.out(
+            'Release $version ($platform/$arch) sent: ${sent['size']} bytes, sha256 ${sent['sha256']}.',
+          );
+        }
       }
     } finally {
       api.close();
@@ -513,8 +555,7 @@ class PatchCommand extends _RealbirdCommand {
       ..addFlag(
         'activate',
         defaultsTo: true,
-        help:
-            'Activate the patch once every platform of the release is covered.',
+        help: 'Put the patch live as soon as it is sent.',
       );
   }
 
@@ -524,12 +565,12 @@ class PatchCommand extends _RealbirdCommand {
   @override
   String get description =>
       'Send a Dart fix for the current release.\n'
-      'The patch goes live only when every platform of the release has it.\n\n'
+      'Patch one platform, or both at once with `all`: each platform is patched on its own.\n\n'
       'realbird patch activate <number> puts live a patch sent with --no-activate.\n'
       'realbird patch rollback <number> withdraws a patch.';
 
   @override
-  String get invocation => 'realbird patch <android|ios>';
+  String get invocation => 'realbird patch <android|ios|all>';
 
   @override
   Future<void> run() async {
@@ -549,9 +590,15 @@ class PatchCommand extends _RealbirdCommand {
         'Published apps would reject this patch.',
       );
     }
-    final platform = rest.isEmpty ? '' : rest.first;
-    final built = await artifacts();
-    if (argResults!.option('diff') != null && built.length != 1) {
+    final asked = platforms();
+    final builds = <String, Map<String, Uint8List>>{};
+    for (final platform in asked) {
+      final built = await artifactsOrSkip(platform, alone: asked.length == 1);
+      if (built != null) builds[platform] = built;
+    }
+    if (builds.isEmpty) throw CliException('Nothing to send.');
+    if (argResults!.option('diff') != null &&
+        builds.values.single.length != 1) {
       usageException('--diff holds one architecture: give --arch too.');
     }
 
@@ -562,66 +609,68 @@ class PatchCommand extends _RealbirdCommand {
       final number = patch['number'] as int;
       var missing = <String>[];
 
-      for (final MapEntry(key: arch, value: newBytes) in built.entries) {
-        final Uint8List diff;
-        if (argResults!.option('diff') != null) {
-          diff = await existingFile('diff').readAsBytes();
-        } else {
-          final base = await api.getReleaseArtifact(
+      for (final MapEntry(key: platform, value: built) in builds.entries) {
+        for (final MapEntry(key: arch, value: newBytes) in built.entries) {
+          final Uint8List diff;
+          if (argResults!.option('diff') != null) {
+            diff = await existingFile('diff').readAsBytes();
+          } else {
+            final base = await api.getReleaseArtifact(
+              config.appId,
+              version,
+              platform,
+              arch,
+            );
+            if (sha256.convert(base.bytes).toString() != base.sha256) {
+              throw CliException(
+                'The release artifact was corrupted in transit. Try again.',
+              );
+            }
+            final baseFile = File(p.join(tmp.path, 'release-$arch.bin'))
+              ..writeAsBytesSync(base.bytes);
+            final newFile = File(p.join(tmp.path, 'new-$arch.bin'))
+              ..writeAsBytesSync(newBytes);
+            diff = await env.diff(baseFile, newFile);
+          }
+
+          // What devices will run once the patch is unpacked: the code compiled here, exactly.
+          final artifactSha256 = sha256.convert(newBytes).toString();
+          final signature = await signer.sign(
+            PatchIdentity(
+              appId: config.appId,
+              releaseVersion: version,
+              platform: platform,
+              arch: arch,
+              patchNumber: number,
+              artifactSha256: artifactSha256,
+            ),
+          );
+
+          final sent = await api.putPatchArtifact(
             config.appId,
             version,
+            number,
             platform,
             arch,
-          );
-          if (sha256.convert(base.bytes).toString() != base.sha256) {
-            throw CliException(
-              'The release artifact was corrupted in transit. Try again.',
-            );
-          }
-          final baseFile = File(p.join(tmp.path, 'release-$arch.bin'))
-            ..writeAsBytesSync(base.bytes);
-          final newFile = File(p.join(tmp.path, 'new-$arch.bin'))
-            ..writeAsBytesSync(newBytes);
-          diff = await env.diff(baseFile, newFile);
-        }
-
-        // What devices will run once the patch is unpacked: the code compiled here, exactly.
-        final artifactSha256 = sha256.convert(newBytes).toString();
-        final signature = await signer.sign(
-          PatchIdentity(
-            appId: config.appId,
-            releaseVersion: version,
-            platform: platform,
-            arch: arch,
-            patchNumber: number,
+            diff,
+            downloadSha256: sha256.convert(diff).toString(),
             artifactSha256: artifactSha256,
-          ),
-        );
-
-        final sent = await api.putPatchArtifact(
-          config.appId,
-          version,
-          number,
-          platform,
-          arch,
-          diff,
-          downloadSha256: sha256.convert(diff).toString(),
-          artifactSha256: artifactSha256,
-          signature: signature,
-        );
-        env.out(
-          'Patch $number for $version ($platform/$arch) sent: ${sent['download_size']} bytes, signed.',
-        );
-        missing = (sent['missing_targets'] as List).cast<String>();
+            signature: signature,
+          );
+          env.out(
+            'Patch $number for $version ($platform/$arch) sent: ${sent['download_size']} bytes, signed.',
+          );
+          missing = (sent['missing_targets'] as List).cast<String>();
+        }
       }
 
       if (missing.isNotEmpty) {
         env.out(
-          'Not live yet: still missing ${missing.join(', ')}. Android and iOS go out together.',
+          'Not live yet: still missing ${missing.join(', ')}. A patch covers every architecture of its platform.',
         );
       } else if (argResults!.flag('activate')) {
         await api.activatePatch(config.appId, version, number);
-        env.out('Patch $number is live on every platform of this release.');
+        env.out('Patch $number is live on ${builds.keys.join(' and ')}.');
       } else {
         env.out('Patch $number is complete but not active (--no-activate).');
       }
@@ -631,8 +680,7 @@ class PatchCommand extends _RealbirdCommand {
     }
   }
 
-  /// Puts live a patch sent earlier with --no-activate. The server refuses while a
-  /// platform of the release is missing, so parity holds here too.
+  /// Puts live a patch sent earlier with --no-activate.
   Future<void> _activate(List<String> args) async {
     final number = args.length == 1 ? int.tryParse(args.first) : null;
     if (number == null || number < 1)
@@ -643,9 +691,7 @@ class PatchCommand extends _RealbirdCommand {
     final api = env.api();
     try {
       await api.activatePatch(config.appId, version, number);
-      env.out(
-        'Patch $number of $version is live on every platform of this release.',
-      );
+      env.out('Patch $number of $version is live.');
     } finally {
       api.close();
     }
