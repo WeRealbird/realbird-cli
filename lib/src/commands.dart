@@ -116,6 +116,34 @@ Future<Uint8List> fullPatch(File oldFile, File newFile) async {
   return packed.takeBytes();
 }
 
+/// Texts that only an SDK able to apply difference patches leaves in compiled code:
+/// its declared marker (SPEC § 4.1), or a message of its first version that could.
+const _deltaMarkers = [
+  'realbird-patch-formats:0,1',
+  'The patch blocks do not fit in the file.',
+];
+
+/// Whether the app compiled as [releaseCode] can apply difference patches (format 1).
+bool readsDeltaPatches(Uint8List releaseCode) =>
+    _deltaMarkers.any((marker) => _contains(releaseCode, marker.codeUnits));
+
+bool _contains(Uint8List bytes, List<int> needle) {
+  final first = needle.first;
+  final last = bytes.length - needle.length;
+  search:
+  for (
+    var i = bytes.indexOf(first);
+    i >= 0 && i <= last;
+    i = bytes.indexOf(first, i + 1)
+  ) {
+    for (var k = 1; k < needle.length; k++) {
+      if (bytes[i + k] != needle[k]) continue search;
+    }
+    return true;
+  }
+  return false;
+}
+
 /// The difference patch (format 1) when it is smaller than [full], checked by applying
 /// it here first: what devices rebuild must be the code compiled on this machine.
 Uint8List smallestPatch(Uint8List base, Uint8List target, Uint8List full) {
@@ -557,6 +585,8 @@ class ReleaseCommand extends _RealbirdCommand {
 }
 
 class PatchCommand extends _RealbirdCommand {
+  bool _toldOlderSdk = false;
+
   PatchCommand(super.env) {
     addBuildOptions();
     argParser
@@ -569,7 +599,7 @@ class PatchCommand extends _RealbirdCommand {
         'delta',
         help:
             'Send only what changed since the release: a much smaller download.\n'
-            'The app must embed a Realbird SDK that reads this format.',
+            'On by default when the release embeds a Realbird SDK that reads this format.',
       )
       ..addFlag(
         'activate',
@@ -649,7 +679,20 @@ class PatchCommand extends _RealbirdCommand {
               ..writeAsBytesSync(base.bytes);
             final newFile = File(p.join(tmp.path, 'new-$arch.bin'))
               ..writeAsBytesSync(newBytes);
-            diff = argResults!.flag('delta')
+            // What the installed app can read is in the release itself, not in the
+            // project as it stands today.
+            final readsDelta = readsDeltaPatches(base.bytes);
+            if (!readsDelta && !_toldOlderSdk) {
+              _toldOlderSdk = true;
+              env.out(
+                'This release embeds an older Realbird SDK: sending the full code. '
+                'Update the SDK and release again for much smaller patches.',
+              );
+            }
+            final delta = argResults!.wasParsed('delta')
+                ? argResults!.flag('delta')
+                : readsDelta;
+            diff = delta
                 ? smallestPatch(
                     base.bytes,
                     newBytes,

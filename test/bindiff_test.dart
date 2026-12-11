@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:realbird_cli/src/bindiff.dart';
+import 'package:realbird_cli/src/commands.dart';
 import 'package:test/test.dart';
 
 Uint8List random(int length, int seed) {
@@ -85,5 +86,35 @@ void main() {
       'code ${target.length} B, full patch $full B, difference patch ${patch.length} B, ${watch.elapsedMilliseconds} ms',
     );
     expect(applyDeltaPatch(base, patch), target);
+  });
+
+  test('difference patches only go to releases whose SDK reads them', () {
+    final old = random(4000, 8);
+    expect(readsDeltaPatches(old), isFalse);
+    expect(readsDeltaPatches(Uint8List(0)), isFalse);
+
+    for (final marker in [
+      'realbird-patch-formats:0,1',
+      'The patch blocks do not fit in the file.',
+    ]) {
+      final recent = Uint8List.fromList([
+        ...old,
+        ...marker.codeUnits,
+        ...random(500, 9),
+      ]);
+      expect(readsDeltaPatches(recent), isTrue);
+      // And what is sent then is the difference, far smaller than the code.
+      final target = Uint8List.fromList(recent)..[100] ^= 1;
+      final sent = smallestPatch(
+        recent,
+        target,
+        Uint8List.fromList([
+          ...const [0x52, 0x42, 0x50, 0x31, 0],
+          ...zlib.encode(target),
+        ]),
+      );
+      expect(sent[4], 1);
+      expect(sent.length, lessThan(300));
+    }
   });
 }
