@@ -1,6 +1,6 @@
 # realbird-cli
 
-Command-line tool for Realbird, open source and self-hostable code push for Flutter.
+Command-line tool for [Realbird](https://realbird.dev), code push for Flutter.
 
 > **Available on Android.** One command builds your app with the Flutter you already use and
 > records the release; another signs and publishes a fix that your users get at their next
@@ -33,29 +33,23 @@ terminal; to add it to your account for good, in PowerShell:
 
 Then open a new terminal.
 
-## Accounts
-
-- **Your own server:** its administrator creates your token (`php artisan realbird:user`), then
-  `realbird login --server <url>`.
-- **A server that accepts sign-ups:** `realbird signup --server <url>`. The CLI asks for your
-  email address, the server emails a 6-digit code, you type it and the token is saved. No
-  password, no web page. The code lasts 15 minutes, works once, and five wrong tries cancel
-  it. `--email` and `--code` finish a sign-up started earlier. Run it again on another machine
-  to sign in there.
-
 ## Step by step, on Android
 
-1. On the server, create an account and its API token: `php artisan realbird:user you@example.com`.
-2. `realbird login --server <url>`, then paste the token.
-3. At the root of your Flutter app: `realbird init`. Back up the private key it mentions.
-4. Add the SDK and start it (see `realbird-flutter-sdk`).
-5. `realbird release android`: builds the APK and sends the release. **Install that APK now**
+1. `realbird signup`: the CLI asks for your email address, you receive a 6-digit code, you
+   type it. No password, no web page. The code lasts 15 minutes and works once. Run the same
+   command on another machine to sign in there.
+2. At the root of your Flutter app: `realbird init`. Back up the private key it mentions.
+3. Add the SDK and start it (see `realbird-flutter-sdk`).
+4. `realbird release android`: builds the APK and sends the release. **Install that APK now**
    (`adb install -r build/app/outputs/flutter-apk/app-release.apk`), before changing any code.
-6. Change some Dart code, then `realbird patch android`.
-7. Open the app: it downloads the patch. Close it completely (swipe it out of the recent
+5. Change some Dart code, then `realbird patch android`.
+6. Open the app: it downloads the patch. Close it completely (swipe it out of the recent
    apps) and open it again: the patch runs. It always takes two launches.
-8. `realbird patch rollback 1` withdraws it. Two launches again: the app goes back to the
+7. `realbird patch rollback 1` withdraws it. Two launches again: the app goes back to the
    release.
+
+`realbird signup` and `realbird login` talk to `https://api.realbird.dev`. `--server <url>` is
+only for a server you host yourself (self-hosting is available on request, see realbird.dev).
 
 ### Troubleshooting
 
@@ -64,9 +58,8 @@ Then open a new terminal.
   release APK.
 - **The patch does not show up.** Two launches, with a complete close in between.
 - **Nothing happens at all.** Something is wrong in the installed release: no
-  `Realbird.initialize()` in `main()`, a `base_url` the device cannot reach (`127.0.0.1` on
-  the emulator instead of `10.0.2.2`), or plain HTTP without `usesCleartextTraffic`. These
-  are part of the release: fix them, raise `version` in `pubspec.yaml`, release again. A patch
+  `Realbird.initialize()` in `main()`, or `realbird.yaml` missing from the assets. These are
+  part of the release: fix them, raise `version` in `pubspec.yaml`, release again. A patch
   cannot fix them.
 - **The patch does not contain my change.** A patch only changes Dart code. A new asset, a
   plugin, or Android or iOS code need a new release.
@@ -74,7 +67,8 @@ Then open a new terminal.
 ## Commands
 
 ```bash
-realbird login --server https://realbird.example.com   # token from --token, REALBIRD_TOKEN or stdin
+realbird signup                    # creates your account, or signs you in again, by email
+realbird login                     # signs in with an API token instead (--token, REALBIRD_TOKEN or stdin)
 realbird init                      # registers the app, creates its signing key, writes realbird.yaml
 realbird apps
 realbird release android           # builds the APK, sends every architecture of the build
@@ -89,10 +83,11 @@ by the `version` of its `pubspec.yaml`.
 
 | Command | Options |
 |---|---|
-| `login` | `--server <url>` (required), `--token <token>` |
+| `signup` | `--email <address>`, `--code <code>`, `--server <url>` (self-hosted only) |
+| `login` | `--token <token>`, `--server <url>` (self-hosted only) |
 | `init` | `--name <name>` (defaults to the project folder name) |
-| `release <android\|ios>` | `--arch <arm64\|arm\|x64>`, `--artifact <file>`, `--flutter-version <v>` |
-| `patch <android\|ios>` | `--arch`, `--artifact <file>`, `--diff <file>`, `--[no-]activate`, `--flutter-version <v>` |
+| `release <android\|ios\|all>` | `--arch <arm64\|arm\|x64>`, `--artifact <file>`, `--flutter-version <v>` |
+| `patch <android\|ios\|all>` | `--arch`, `--artifact <file>`, `--diff <file>`, `--delta` (experimental), `--[no-]activate`, `--flutter-version <v>` |
 | `patch activate <number>` | |
 | `patch rollback <number>` | |
 
@@ -105,8 +100,9 @@ by the `version` of its `pubspec.yaml`.
 - **iOS.** In progress. `release ios` and `patch ios` without `--artifact` stop with a message.
 - **Patch size.** A patch carries the whole compiled Dart code, compressed (format 0 of the
   `RBP1` patch file). Smaller patches, reduced to the differences, are coming.
-- **Platforms of a release.** When a release covers several platforms, the server activates a
-  patch only once each of them has it.
+- **Platforms.** Patch Android alone, iOS alone, or both at once with `realbird release all`
+  and `realbird patch all`. A patch never waits for the other platform; it carries every
+  architecture of the platform it covers.
 - **Signing.** `realbird init` creates an Ed25519 key pair. The public key goes into
   `realbird.yaml`, which is safe to commit. The private key stays in your user config directory
   (`%APPDATA%\realbird\keys` on Windows, `~/.config/realbird/keys` elsewhere) and is never sent
@@ -118,7 +114,8 @@ by the `version` of its `pubspec.yaml`.
 
 | Variable | Effect |
 |---|---|
-| `REALBIRD_SERVER`, `REALBIRD_TOKEN` | Set together, they replace the saved login (for CI). |
+| `REALBIRD_TOKEN` | API token. Replaces the saved sign-in (for CI). |
+| `REALBIRD_SERVER` | Only for a server you host yourself. |
 | `REALBIRD_PRIVATE_KEY` | Base64 private signing key. Replaces the key file (for CI). |
 | `REALBIRD_CONFIG_DIR` | User config directory to use. |
 
