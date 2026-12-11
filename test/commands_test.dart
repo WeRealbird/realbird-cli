@@ -563,4 +563,19 @@ void main() {
     expect(fake.requests.first.url.host, 'api.realbird.dev');
     expect(users.loadCredentials().baseUrl, defaultServer);
   });
+
+  test('in CI, a token alone is enough: the hosted service is the server', () {
+    final ci = UserStore(tmp, environment: {'REALBIRD_TOKEN': 'ci-token'});
+    expect(ci.loadCredentials().baseUrl, hostedServer);
+    expect(ci.loadCredentials().token, 'ci-token');
+
+    final own = UserStore(
+      tmp,
+      environment: {
+        'REALBIRD_TOKEN': 'ci-token',
+        'REALBIRD_SERVER': 'https://rb.example.test/',
+      },
+    );
+    expect(own.loadCredentials().baseUrl, 'https://rb.example.test');
+  });
 }

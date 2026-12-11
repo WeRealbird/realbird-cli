@@ -8,6 +8,9 @@ import 'errors.dart';
 import 'signing.dart';
 
 /// realbird.yaml at the root of a Flutter project (SPEC § 5).
+/// The hosted Realbird service: used when no server is given.
+const hostedServer = 'https://api.realbird.dev';
+
 class ProjectConfig {
   const ProjectConfig({
     required this.appId,
@@ -114,18 +117,21 @@ class UserStore {
   File keyFile(String appId) =>
       File(p.join(directory.path, 'keys', '$appId.key'));
 
-  /// REALBIRD_SERVER and REALBIRD_TOKEN (for CI) win over the saved login.
+  /// REALBIRD_TOKEN (for CI) wins over the saved login. REALBIRD_SERVER goes with it
+  /// only for a server you host yourself: without it, the hosted service is used.
   Credentials loadCredentials() {
     final envServer = _env['REALBIRD_SERVER'];
     final envToken = _env['REALBIRD_TOKEN'];
-    if (envServer != null &&
-        envToken != null &&
-        envServer.isNotEmpty &&
-        envToken.isNotEmpty) {
-      return Credentials(baseUrl: normalizeBaseUrl(envServer), token: envToken);
+    if (envToken != null && envToken.isNotEmpty) {
+      return Credentials(
+        baseUrl: normalizeBaseUrl(
+          envServer == null || envServer.isEmpty ? hostedServer : envServer,
+        ),
+        token: envToken,
+      );
     }
     if (!_credentialsFile.existsSync()) {
-      throw CliException('Not logged in. Run `realbird login --server <url>`.');
+      throw CliException('Not signed in. Run `realbird signup`.');
     }
     final json =
         jsonDecode(_credentialsFile.readAsStringSync()) as Map<String, dynamic>;

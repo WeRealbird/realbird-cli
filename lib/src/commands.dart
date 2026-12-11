@@ -201,7 +201,7 @@ Future<Map<String, Uint8List>> flutterBuild(
 }
 
 /// The hosted Realbird service: where the CLI signs in when no --server is given.
-const defaultServer = 'https://api.realbird.dev';
+const defaultServer = hostedServer;
 
 abstract class _RealbirdCommand extends Command<void> {
   _RealbirdCommand(this.env);
