@@ -8,10 +8,11 @@ Command-line tool for Realbird, open source and self-hostable code push for Flut
 
 ## Install
 
-<!-- To enable when the repository is public:
-Without a checkout: `dart pub global activate --source git https://github.com/WeRealbird/realbird-cli`
--->
-From a checkout of this repository (Dart 3.14.2 or later):
+```bash
+dart pub global activate --source git https://github.com/WeRealbird/realbird-cli
+```
+
+Or from a checkout of this repository (Dart 3.14.2 or later):
 
 ```bash
 dart pub get
