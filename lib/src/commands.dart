@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
 import 'api_client.dart';
+import 'bindiff.dart';
 import 'config.dart';
 import 'errors.dart';
 import 'signing.dart';
@@ -113,6 +114,19 @@ Future<Uint8List> fullPatch(File oldFile, File newFile) async {
     ..add(const [0x52, 0x42, 0x50, 0x31, 0])
     ..add(zlib.encode(await newFile.readAsBytes()));
   return packed.takeBytes();
+}
+
+/// The difference patch (format 1) when it is smaller than [full], checked by applying
+/// it here first: what devices rebuild must be the code compiled on this machine.
+Uint8List smallestPatch(Uint8List base, Uint8List target, Uint8List full) {
+  final delta = deltaPatch(base, target);
+  final rebuilt = applyDeltaPatch(base, delta);
+  if (sha256.convert(rebuilt) != sha256.convert(target)) {
+    throw CliException(
+      'The difference patch does not rebuild the new code. Send it without --delta.',
+    );
+  }
+  return delta.length < full.length ? delta : full;
 }
 
 const _androidAbis = {
@@ -553,6 +567,12 @@ class PatchCommand extends _RealbirdCommand {
         help: 'A ready-made patch file, instead of packing it here.',
       )
       ..addFlag(
+        'delta',
+        help:
+            'Send only what changed since the release: a much smaller download.\n'
+            'The app must embed a Realbird SDK that reads this format.',
+      )
+      ..addFlag(
         'activate',
         defaultsTo: true,
         help: 'Put the patch live as soon as it is sent.',
@@ -630,7 +650,13 @@ class PatchCommand extends _RealbirdCommand {
               ..writeAsBytesSync(base.bytes);
             final newFile = File(p.join(tmp.path, 'new-$arch.bin'))
               ..writeAsBytesSync(newBytes);
-            diff = await env.diff(baseFile, newFile);
+            diff = argResults!.flag('delta')
+                ? smallestPatch(
+                    base.bytes,
+                    newBytes,
+                    await env.diff(baseFile, newFile),
+                  )
+                : await env.diff(baseFile, newFile);
           }
 
           // What devices will run once the patch is unpacked: the code compiled here, exactly.
