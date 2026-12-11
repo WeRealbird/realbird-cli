@@ -2,14 +2,15 @@
 
 Command-line tool for Realbird, open source and self-hostable code push for Flutter.
 
-> **Status: pre-alpha.** On Android the CLI builds your app with the stock Flutter, sends the
-> release, then signs and publishes patches that the app applies at its next start. This was
-> checked on an x64 emulator only, not yet on an arm64 phone. On iOS nothing can be built yet:
-> that needs the Realbird engine, which does not exist so far. Android and iOS will ship
-> together; this is not an Android-only product.
+> **Status: public test on Android.** The CLI builds your app with the stock Flutter, sends the
+> release, then signs and publishes patches that the app applies at its next start. Verified
+> so far on an x64 emulator; a real phone (arm64) is still to be tested. **iOS: in progress.**
 
 ## Install
 
+<!-- To enable when the repository is public:
+Without a checkout: `dart pub global activate --source git https://github.com/WeRealbird/realbird-cli`
+-->
 From a checkout of this repository (Dart 3.14.2 or later):
 
 ```bash
@@ -22,7 +23,24 @@ Without a global install: `dart run bin/realbird.dart <command>`.
 
 **"realbird is not recognized" (Windows) or "command not found".** Dart installs the command
 in its own folder, which must be on your `PATH`: `%LOCALAPPDATA%\Pub\Cache\bin` on Windows,
-`~/.pub-cache/bin` on macOS and Linux. Add it, then open a new terminal.
+`~/.pub-cache/bin` on macOS and Linux. On Windows, `$env:Path += …` only lasts for the open
+terminal; to add it to your account for good, in PowerShell:
+
+```powershell
+[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ";$env:LOCALAPPDATA\Pub\Cache\bin", 'User')
+```
+
+Then open a new terminal.
+
+## Accounts
+
+- **Your own server:** its administrator creates your token (`php artisan realbird:user`), then
+  `realbird login --server <url>`.
+- **A server that accepts sign-ups:** `realbird signup --server <url>`. The CLI asks for your
+  email address, the server emails a 6-digit code, you type it and the token is saved. No
+  password, no web page. The code lasts 15 minutes, works once, and five wrong tries cancel
+  it. `--email` and `--code` finish a sign-up started earlier. Run it again on another machine
+  to sign in there.
 
 ## Step by step, on Android
 
@@ -30,11 +48,27 @@ in its own folder, which must be on your `PATH`: `%LOCALAPPDATA%\Pub\Cache\bin` 
 2. `realbird login --server <url>`, then paste the token.
 3. At the root of your Flutter app: `realbird init`. Back up the private key it mentions.
 4. Add the SDK and start it (see `realbird-flutter-sdk`).
-5. `realbird release android`: builds the APK and sends the release. Install that APK
-   (`build/app/outputs/flutter-apk/app-release.apk`) on a device.
+5. `realbird release android`: builds the APK and sends the release. **Install that APK now**
+   (`adb install -r build/app/outputs/flutter-apk/app-release.apk`), before changing any code.
 6. Change some Dart code, then `realbird patch android`.
-7. Open the app: it downloads the patch. Close it and open it again: the patch runs.
-8. `realbird patch rollback 1` withdraws it; the app goes back to the release.
+7. Open the app: it downloads the patch. Close it completely (swipe it out of the recent
+   apps) and open it again: the patch runs. It always takes two launches.
+8. `realbird patch rollback 1` withdraws it. Two launches again: the app goes back to the
+   release.
+
+### Troubleshooting
+
+- **The app shows the new code without any patch.** `flutter install` installs the latest
+  build. Run after `realbird patch`, it installs the modified code directly. Reinstall the
+  release APK.
+- **The patch does not show up.** Two launches, with a complete close in between.
+- **Nothing happens at all.** Something is wrong in the installed release: no
+  `Realbird.initialize()` in `main()`, a `base_url` the device cannot reach (`127.0.0.1` on
+  the emulator instead of `10.0.2.2`), or plain HTTP without `usesCleartextTraffic`. These
+  are part of the release: fix them, raise `version` in `pubspec.yaml`, release again. A patch
+  cannot fix them.
+- **The patch does not contain my change.** A patch only changes Dart code. A new asset, a
+  plugin, or Android or iOS code need a new release.
 
 ## Commands
 
@@ -67,14 +101,11 @@ by the `version` of its `pubspec.yaml`.
 - **Manual mode.** `--artifact <file>` sends a compiled file you built yourself instead of
   building here, for one architecture (`arm64` unless `--arch` says otherwise). `--diff <file>`
   sends a ready-made patch file instead of packing it; it needs `--arch` when building here.
-- **iOS.** `release ios` and `patch ios` without `--artifact` answer that iOS waits for the
-  Realbird engine. With `--artifact` the files are stored and distributed, but the app does
-  nothing with them yet.
+- **iOS.** In progress. `release ios` and `patch ios` without `--artifact` stop with a message.
 - **Patch size.** A patch carries the whole compiled Dart code, compressed (format 0 of the
   `RBP1` patch file). Binary diffs, much smaller, are not written yet.
-- **Platform parity.** A patch is never live on Android without iOS: the server activates it
-  only when every platform of the release is covered. `patch android` then `patch ios` fill the
-  same patch number.
+- **Platforms of a release.** When a release covers several platforms, the server activates a
+  patch only once each of them has it.
 - **Signing.** `realbird init` creates an Ed25519 key pair. The public key goes into
   `realbird.yaml`, which is safe to commit. The private key stays in your user config directory
   (`%APPDATA%\realbird\keys` on Windows, `~/.config/realbird/keys` elsewhere) and is never sent
