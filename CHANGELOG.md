@@ -5,6 +5,7 @@
 First working version, in public test on Android. Not published on pub.dev, and the commands
 may still change.
 
+- CI on GitHub Actions: format, analysis and tests at every push.
 - `signup`: creates an account by email on a server that accepts sign-ups (a 6-digit code, no
   password), or signs in again on another machine. `--email`, `--code`.
 - `login`: saves the address and API token of a `realbird-server`, after checking both.
