@@ -453,10 +453,17 @@ class SignupCommand extends _RealbirdCommand {
 
 class InitCommand extends _RealbirdCommand {
   InitCommand(super.env) {
-    argParser.addOption(
-      'name',
-      help: 'App name. Defaults to the project folder name.',
-    );
+    argParser
+      ..addOption(
+        'name',
+        help: 'App name. Defaults to the project folder name.',
+      )
+      ..addOption(
+        'app-id',
+        help:
+            'Link this project to an app that already exists (created in the dashboard, '
+            'or on another computer) instead of creating one.',
+      );
   }
 
   @override
@@ -478,14 +485,45 @@ class InitCommand extends _RealbirdCommand {
     final credentials = env.users.loadCredentials();
     final api = env.api(credentials);
     try {
-      final name =
-          argResults!.option('name') ??
-          p.basename(p.absolute(env.project.path));
-      final app = await api.createApp(name);
-      final appId = app['app_id'] as String;
-
-      final signer = await PatchSigner.generate();
-      await env.users.saveKey(appId, signer);
+      final existingId = argResults!.option('app-id');
+      final String appId, name;
+      final PatchSigner signer;
+      if (existingId != null) {
+        final Map<String, dynamic> app;
+        try {
+          app = await api.getApp(existingId);
+        } on ApiError catch (e) {
+          if (e.status != 404) rethrow;
+          throw CliException(
+            'No app $existingId in your account. Check the ID in the dashboard, or ask an owner to invite you.',
+          );
+        }
+        if (app['role'] == 'viewer') {
+          throw CliException(
+            'You can only view this app. Ask an owner for the developer role to release and patch it.',
+          );
+        }
+        appId = existingId;
+        name = app['name'] as String;
+        if (env.users.keyFile(appId).existsSync()) {
+          signer = await env.users.loadKey(appId);
+        } else if ((await api.listReleases(appId)).isNotEmpty) {
+          throw CliException(
+            'This app already has releases, signed with a key that is not on this computer.\n'
+            'Copy the key file from the computer that created the app to ${env.users.keyFile(appId).path}, then run this again.',
+          );
+        } else {
+          signer = await PatchSigner.generate();
+          await env.users.saveKey(appId, signer);
+        }
+      } else {
+        name =
+            argResults!.option('name') ??
+            p.basename(p.absolute(env.project.path));
+        appId = (await api.createApp(name))['app_id'] as String;
+        signer = await PatchSigner.generate();
+        await env.users.saveKey(appId, signer);
+      }
       ProjectConfig(
         appId: appId,
         baseUrl: credentials.baseUrl,
@@ -493,7 +531,11 @@ class InitCommand extends _RealbirdCommand {
       ).save(env.project);
 
       env
-        ..out('App "$name" created: $appId')
+        ..out(
+          existingId != null
+              ? 'Linked to app "$name": $appId'
+              : 'App "$name" created: $appId',
+        )
         ..out('Wrote ${ProjectConfig.fileName} (safe to commit).')
         ..out('')
         ..out('Private signing key: ${env.users.keyFile(appId).path}')

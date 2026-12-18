@@ -49,6 +49,13 @@ class ApiClient {
     return json['token'] as String;
   }
 
+  Future<Map<String, dynamic>> getApp(String appId) async =>
+      _json(await _send('GET', '/apps/$appId'));
+
+  Future<List<dynamic>> listReleases(String appId) async =>
+      (await _json(await _send('GET', '/apps/$appId/releases')))['releases']
+          as List<dynamic>;
+
   Future<Map<String, dynamic>> createApp(String name) async =>
       _json(await _send('POST', '/apps', json: {'name': name}));
 

@@ -70,6 +70,24 @@ class FakeServer {
         'name': jsonDecode(request.body)['name'],
       });
     }
+    if (path == '/apps/$appId' && request.method == 'GET')
+      return _json(200, {
+        'app_id': appId,
+        'name': 'From dashboard',
+        'role': 'owner',
+      });
+    if (path == '/apps/$appId/releases' && request.method == 'GET')
+      return _json(200, {
+        'releases': releaseFlutter == null
+            ? []
+            : [
+                {'version': '1.4.0+12'},
+              ],
+      });
+    if (path.startsWith('/apps/') &&
+        path.split('/').length == 3 &&
+        request.method == 'GET')
+      return _json(404, {'code': 'app_not_found', 'message': 'App not found.'});
     if (path == '/apps/$appId/releases') {
       if (releaseFlutter != null)
         return _json(409, {'code': 'release_exists', 'message': 'exists'});
@@ -238,6 +256,42 @@ void main() {
       fake.requests.map((r) => r.body).join(),
       isNot(contains(seed)),
       reason: 'never sent to the server',
+    );
+  });
+
+  test('init --app-id links an existing app without creating one', () async {
+    await runner.run([
+      'login',
+      '--server',
+      '$server/',
+      '--token',
+      'good-token',
+    ]);
+    await runner.run(['init', '--app-id', appId]);
+
+    expect(ProjectConfig.load(project).appId, appId);
+    expect(
+      fake.requests.where(
+        (r) => r.method == 'POST' && r.url.path.endsWith('/apps'),
+      ),
+      isEmpty,
+    );
+    expect(output, contains(contains('Linked to app "From dashboard"')));
+    expect(
+      (await users.loadKey(appId)).publicKeyBase64,
+      ProjectConfig.load(project).publicKey,
+    );
+
+    ProjectConfig.fileIn(project).deleteSync();
+    await expectLater(
+      runner.run(['init', '--app-id', 'unknown-id']),
+      throwsA(
+        isA<CliException>().having(
+          (e) => e.message,
+          'message',
+          contains('No app unknown-id'),
+        ),
+      ),
     );
   });
 
