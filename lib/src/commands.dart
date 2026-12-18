@@ -818,9 +818,9 @@ class PatchCommand extends _RealbirdCommand {
             if (releaseCode != null &&
                 !declaredPatchFormats(releaseCode).contains(2)) {
               throw CliException(
-                'Assets changed, but the app installed on phones uses a Realbird SDK that cannot receive them.\n'
-                'Update the realbird package (flutter pub upgrade realbird) and publish a new release, '
-                'or send the code alone with --skip-assets.',
+                'Assets changed, but this release of your app cannot receive assets in a patch.\n'
+                'If your new code does not need the changed files, send the code alone with --skip-assets. '
+                'Otherwise, publish a new store release.',
               );
             }
             diff = withAssets(diff, archive);
