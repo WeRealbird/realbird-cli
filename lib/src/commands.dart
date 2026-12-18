@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
 import 'api_client.dart';
+import 'assets.dart';
 import 'bindiff.dart';
 import 'config.dart';
 import 'errors.dart';
@@ -36,7 +37,10 @@ class Environment {
     )?
     build,
     String? Function()? readLine,
-  }) : readLine = readLine ?? (() => stdin.readLineSync()),
+    Future<Map<String, Uint8List>> Function(Directory project, String platform)?
+    readAssets,
+  }) : readAssets = readAssets ?? builtAssets,
+       readLine = readLine ?? (() => stdin.readLineSync()),
        httpClient = httpClient ?? http.Client.new,
        flutterVersion = flutterVersion ?? detectFlutterVersion,
        diff = diff ?? fullPatch,
@@ -51,6 +55,13 @@ class Environment {
   /// One line typed by the user, or null when there is no input.
   final String? Function() readLine;
   final Future<Uint8List> Function(File oldFile, File newFile) diff;
+
+  /// The `flutter_assets/` files of the last build, by path.
+  final Future<Map<String, Uint8List>> Function(
+    Directory project,
+    String platform,
+  )
+  readAssets;
 
   /// Compiles the app and returns its compiled Dart code for each architecture built.
   final Future<Map<String, Uint8List>> Function(
@@ -574,10 +585,35 @@ class ReleaseCommand extends _RealbirdCommand {
             bytes,
           );
           env.out(
-            'Release $version ($platform/$arch) sent: ${sent['size']} bytes, sha256 ${sent['sha256']}.',
+            'Release $version ($platform/$arch) sent: ${humanSize(sent['size'] as int)}.',
           );
         }
+        if (argResults!.option('artifact') == null) {
+          final assets = await env.readAssets(env.project, platform);
+          if (assets.isNotEmpty) {
+            try {
+              await api.putReleaseAssets(
+                config.appId,
+                version,
+                platform,
+                assetIndex(assets),
+              );
+            } on ApiError catch (e) {
+              if (e.status != 404) rethrow;
+              env.out(
+                'This server does not keep asset lists yet: patches will carry code only.',
+              );
+              continue;
+            }
+            env.out(
+              'Asset list saved (${assets.length} files): patches can now update images, animations and data files.',
+            );
+          }
+        }
       }
+      env.out(
+        'Done. Publish this exact build to the store, then fix bugs with `realbird patch ${builds.keys.length == 1 ? builds.keys.single : 'all'}`.',
+      );
     } finally {
       api.close();
     }
@@ -600,6 +636,16 @@ class PatchCommand extends _RealbirdCommand {
         help:
             'Send only what changed since the release: a much smaller download.\n'
             'On by default when the release embeds a Realbird SDK that reads this format.',
+      )
+      ..addFlag(
+        'skip-assets',
+        negatable: false,
+        help: 'Send the code only, even if assets changed since the release.',
+      )
+      ..addFlag(
+        'dry-run',
+        negatable: false,
+        help: 'Show what the patch would contain and its size, without sending it.',
       )
       ..addFlag(
         'activate',
@@ -654,13 +700,34 @@ class PatchCommand extends _RealbirdCommand {
     final api = env.api();
     final tmp = await Directory.systemTemp.createTemp('realbird-patch');
     try {
-      final patch = await api.createPatch(config.appId, version, flutter);
-      final number = patch['number'] as int;
+      final dryRun = argResults!.flag('dry-run');
+      try {
+        await api.getRelease(config.appId, version);
+      } on ApiError catch (e) {
+        if (e.code != 'release_not_found') rethrow;
+        throw CliException(
+          'No release $version yet.\n'
+          'A patch keeps the version of the release installed on phones: set `version:` in '
+          'pubspec.yaml back to that release. To ship $version as a new version, run '
+          '`realbird release ${builds.keys.length == 1 ? builds.keys.single : 'all'}` first.',
+        );
+      }
+      final number = dryRun
+          ? 0
+          : (await api.createPatch(config.appId, version, flutter))['number']
+                as int;
       var missing = <String>[];
 
       for (final MapEntry(key: platform, value: built) in builds.entries) {
+        final archive = await _changedAssets(
+          api,
+          config.appId,
+          version,
+          platform,
+        );
         for (final MapEntry(key: arch, value: newBytes) in built.entries) {
-          final Uint8List diff;
+          Uint8List diff;
+          Uint8List? releaseCode;
           if (argResults!.option('diff') != null) {
             diff = await existingFile('diff').readAsBytes();
           } else {
@@ -675,6 +742,7 @@ class PatchCommand extends _RealbirdCommand {
                 'The release artifact was corrupted in transit. Try again.',
               );
             }
+            releaseCode = base.bytes;
             final baseFile = File(p.join(tmp.path, 'release-$arch.bin'))
               ..writeAsBytesSync(base.bytes);
             final newFile = File(p.join(tmp.path, 'new-$arch.bin'))
@@ -701,8 +769,30 @@ class PatchCommand extends _RealbirdCommand {
                 : await env.diff(baseFile, newFile);
           }
 
-          // What devices will run once the patch is unpacked: the code compiled here, exactly.
-          final artifactSha256 = sha256.convert(newBytes).toString();
+          // What devices will run once the patch is unpacked: the code compiled here,
+          // exactly, followed by the assets when there are some (SPEC § 4.1, format 2).
+          var artifactSha256 = sha256.convert(newBytes).toString();
+          if (archive != null) {
+            if (releaseCode != null &&
+                !declaredPatchFormats(releaseCode).contains(2)) {
+              throw CliException(
+                'Assets changed, but the app installed on phones uses a Realbird SDK that cannot receive them.\n'
+                'Update the realbird package (flutter pub upgrade realbird) and publish a new release, '
+                'or send the code alone with --skip-assets.',
+              );
+            }
+            diff = withAssets(diff, archive);
+            artifactSha256 = sha256.convert([
+              ...newBytes,
+              ...archive,
+            ]).toString();
+          }
+          if (dryRun) {
+            env.out(
+              '$platform/$arch: ${humanSize(diff.length)} to download${archive == null ? '' : ', assets included'}.',
+            );
+            continue;
+          }
           final signature = await signer.sign(
             PatchIdentity(
               appId: config.appId,
@@ -726,13 +816,15 @@ class PatchCommand extends _RealbirdCommand {
             signature: signature,
           );
           env.out(
-            'Patch $number for $version ($platform/$arch) sent: ${sent['download_size']} bytes, signed.',
+            'Patch $number for $version ($platform/$arch) sent: ${humanSize(sent['download_size'] as int)}, signed.',
           );
           missing = (sent['missing_targets'] as List).cast<String>();
         }
       }
 
-      if (missing.isNotEmpty) {
+      if (dryRun) {
+        env.out('Dry run: nothing was sent.');
+      } else if (missing.isNotEmpty) {
         env.out(
           'Not live yet: still missing ${missing.join(', ')}. A patch covers every architecture of its platform.',
         );
@@ -746,6 +838,54 @@ class PatchCommand extends _RealbirdCommand {
       api.close();
       await tmp.delete(recursive: true);
     }
+  }
+
+  /// The asset archive to add to this platform's patch, or null when no patchable asset
+  /// changed since the release (SPEC § 4.5). Explains what it finds.
+  Future<Uint8List?> _changedAssets(
+    ApiClient api,
+    String appId,
+    String version,
+    String platform,
+  ) async {
+    if (argResults!.option('artifact') != null ||
+        argResults!.option('diff') != null) {
+      return null;
+    }
+    final current = await env.readAssets(env.project, platform);
+    if (current.isEmpty) return null;
+    final index = await api.getReleaseAssets(appId, version, platform);
+    if (index == null) {
+      env.out(
+        'Release $version was sent before asset patching: only the code is compared. '
+        'Your next release will allow asset changes in patches.',
+      );
+      return null;
+    }
+    final changes = changedAssets(index, current);
+    if (changes.needRelease.isNotEmpty) {
+      env.out(
+        'Needs a new store release, not sent: ${changes.needRelease.take(5).join(', ')}'
+        '${changes.needRelease.length > 5 ? ' and ${changes.needRelease.length - 5} more' : ''} (fonts and shaders).',
+      );
+    }
+    if (changes.patchable.isEmpty) return null;
+    final size = changes.patchable.values.fold(0, (a, b) => a + b.length);
+    final names = changes.patchable.keys.toList()..sort();
+    if (argResults!.flag('skip-assets')) {
+      env.out('${names.length} changed assets left out (--skip-assets).');
+      return null;
+    }
+    if (names.length > maxAssetFiles || size > maxAssetBytes) {
+      throw CliException(
+        '${names.length} assets changed (${humanSize(size)}): a patch carries at most $maxAssetFiles files and ${humanSize(maxAssetBytes)}. '
+        'Publish a new release, or use --skip-assets.',
+      );
+    }
+    env.out(
+      'Assets: ${names.length} changed (${humanSize(size)}): ${names.take(5).join(', ')}${names.length > 5 ? ', ...' : ''}',
+    );
+    return packAssets(changes.patchable);
   }
 
   /// Puts live a patch sent earlier with --no-activate.

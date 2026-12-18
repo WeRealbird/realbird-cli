@@ -81,6 +81,37 @@ class ApiClient {
     ),
   );
 
+  Future<void> putReleaseAssets(
+    String appId,
+    String version,
+    String platform,
+    Map<String, String> files,
+  ) async => _json(
+    await _send(
+      'PUT',
+      '${_release(appId, version)}/assets/$platform',
+      json: {'files': files},
+    ),
+  );
+
+  /// The asset index of a release, or null for a release sent without one.
+  Future<Map<String, String>?> getReleaseAssets(
+    String appId,
+    String version,
+    String platform,
+  ) async {
+    try {
+      final body = await _json(
+        await _send('GET', '${_release(appId, version)}/assets/$platform'),
+      );
+      return (body['files'] as Map).cast<String, String>();
+    } on ApiError catch (e) {
+      // 404 also covers a server older than asset patching.
+      if (e.status == 404) return null;
+      rethrow;
+    }
+  }
+
   /// The release artifact and the SHA-256 the server recorded for it.
   Future<({Uint8List bytes, String sha256})> getReleaseArtifact(
     String appId,
