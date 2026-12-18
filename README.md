@@ -73,7 +73,7 @@ realbird login                     # signs in with an API token instead (--token
 realbird init                      # registers the app, creates its signing key, writes realbird.yaml
 realbird apps
 realbird release android           # builds the APK, sends every architecture of the build
-realbird release android --arch x64   # one architecture only, e.g. for the emulator
+realbird release android --arch x64   # one architecture only
 realbird patch android             # builds again, signs and sends the patch
 realbird patch activate 1          # only after --no-activate
 realbird patch rollback 1
@@ -92,9 +92,8 @@ by the `version` of its `pubspec.yaml`.
 | `patch activate <number>` | |
 | `patch rollback <number>` | |
 
-- **Building.** `release android` and `patch android` run `flutter build apk --release`, read
-  the compiled Dart code (`libapp.so`) out of the APK and send every architecture of the build
-  (arm64, arm, x64). `--arch` keeps one. The CLI works from the APK.
+- **Building.** `release android` and `patch android` run `flutter build apk --release` and
+  handle every architecture of the build (arm64, arm, x64). `--arch` keeps one. The CLI works from the APK.
 - **Manual mode.** `--artifact <file>` sends a compiled file you built yourself instead of
   building here, for one architecture (`arm64` unless `--arch` says otherwise). `--diff <file>`
   sends a ready-made patch file instead of packing it; it needs `--arch` when building here.
@@ -130,9 +129,6 @@ dart pub get
 dart test
 dart run bin/realbird.dart --help
 ```
-
-Everything a command touches outside its arguments (network, user directory, Flutter version,
-the build, patch packing) goes through `Environment` in `lib/src/commands.dart`, which the tests replace.
 
 ## Stack
 
