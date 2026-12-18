@@ -1,6 +1,6 @@
 name: realbird_cli
 description: Command-line tool for Realbird, open source and self-hostable code push for Flutter.
-version: 0.0.1
+version: 0.1.0
 publish_to: none
 
 environment:

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.0
+
+- Patches now carry assets: the images, animations and data files changed since the release
+  are added to the patch on their own, next to your Dart code. Up to 500 files and 100 MB per
+  patch. The release must have been built with the `realbird` package 0.0.3 or later.
+- `patch --dry-run`: shows what the patch would contain and its size, without sending it.
+- `patch --skip-assets`: sends the code alone, even if assets changed.
+- `init --app-id <id>`: links the project to an app that already exists, created in the
+  dashboard or on another computer.
+- Clearer messages, colours, and sizes you can read (`1.4 MB` instead of a byte count).
+
 ## 0.0.1
 
 First version, available on Android; iOS is in progress. The commands may still change

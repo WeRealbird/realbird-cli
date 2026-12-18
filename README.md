@@ -40,10 +40,13 @@ Then open a new terminal.
    command on another machine to sign in there.
 2. At the root of your Flutter app: `realbird init`. Back up the private key it mentions.
 3. Add the SDK (`flutter pub add realbird`) and start it: see
-   [pub.dev/packages/realbird](https://pub.dev/packages/realbird).
+   [pub.dev/packages/realbird](https://pub.dev/packages/realbird). One line in `main` lets
+   patches update your images too:
+   `runApp(DefaultAssetBundle(bundle: Realbird.assets, child: const MyApp()));`.
 4. `realbird release android`: builds the APK and sends the release. **Install that APK now**
    (`adb install -r build/app/outputs/flutter-apk/app-release.apk`), before changing any code.
-5. Change some Dart code, then `realbird patch android`.
+5. Change some Dart code or an image, then `realbird patch android`. Add `--dry-run` to see
+   what the patch would contain, without sending it.
 6. Open the app: it downloads the patch. Close it completely (swipe it out of the recent
    apps) and open it again: the patch runs. It always takes two launches.
 7. `realbird patch rollback 1` withdraws it. Two launches again: the app goes back to the
@@ -62,8 +65,11 @@ only for a server you host yourself (self-hosting is available on request, see r
   `Realbird.initialize()` in `main()`, or `realbird.yaml` missing from the assets. These are
   part of the release: fix them, raise `version` in `pubspec.yaml`, release again. A patch
   cannot fix them.
-- **The patch does not contain my change.** A patch only changes Dart code. A new asset, a
-  plugin, or Android or iOS code need a new release.
+- **The patch does not contain my change.** A plugin, or Android or iOS code, need a new
+  release. So do fonts, shaders, the app icon, the splash screen, and a Material or Cupertino
+  icon your release did not use yet.
+- **An image did not change.** Check the `DefaultAssetBundle` line of step 3, and that the
+  release was built with the `realbird` package 0.0.3 or later.
 
 ## Commands
 
@@ -75,6 +81,7 @@ realbird apps
 realbird release android           # builds the APK, sends every architecture of the build
 realbird release android --arch x64   # one architecture only
 realbird patch android             # builds again, signs and sends the patch
+realbird patch android --dry-run   # shows the content and size, sends nothing
 realbird patch activate 1          # only after --no-activate
 realbird patch rollback 1
 ```
@@ -86,9 +93,9 @@ by the `version` of its `pubspec.yaml`.
 |---|---|
 | `signup` | `--email <address>`, `--code <code>`, `--server <url>` (self-hosted only) |
 | `login` | `--token <token>`, `--server <url>` (self-hosted only) |
-| `init` | `--name <name>` (defaults to the project folder name) |
+| `init` | `--name <name>` (defaults to the project folder name), `--app-id <id>` (links to an app that already exists) |
 | `release <android\|ios\|all>` | `--arch <arm64\|arm\|x64>`, `--artifact <file>`, `--flutter-version <v>` |
-| `patch <android\|ios\|all>` | `--arch`, `--artifact <file>`, `--diff <file>`, `--[no-]delta`, `--[no-]activate`, `--flutter-version <v>` |
+| `patch <android\|ios\|all>` | `--arch`, `--artifact <file>`, `--diff <file>`, `--dry-run`, `--skip-assets`, `--[no-]delta`, `--[no-]activate`, `--flutter-version <v>` |
 | `patch activate <number>` | |
 | `patch rollback <number>` | |
 
@@ -98,6 +105,10 @@ by the `version` of its `pubspec.yaml`.
   building here, for one architecture (`arm64` unless `--arch` says otherwise). `--diff <file>`
   sends a ready-made patch file instead of packing it; it needs `--arch` when building here.
 - **iOS.** In progress. `release ios` and `patch ios` without `--artifact` stop with a message.
+- **Assets.** A patch carries the images, animations and data files that changed since the
+  release, with your Dart code: up to 500 files and 100 MB. You declare nothing: the CLI finds
+  them. The release must have been built with the `realbird` package 0.0.3 or later;
+  `--skip-assets` sends the code alone.
 - **Patch size.** A patch only carries what changed since the release: a few kilobytes for a
   small fix. A release published with an older SDK gets the whole code instead; `--no-delta`
   forces that.
